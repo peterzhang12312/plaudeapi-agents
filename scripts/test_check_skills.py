@@ -248,7 +248,7 @@ class SkillCheckerTests(unittest.TestCase):
             "author": {"name": "Peter Zhang", "url": "https://plaudeapi.com/"},
             "homepage": "https://plaudeapi.com/agents/",
             "repository": (
-                "https://github.com/peterzhang12312-jpg/plaudeapi-agents"
+                "https://github.com/peterzhang12312/plaudeapi-agents"
             ),
             "license": "MIT",
             "keywords": ["skills", "agents", "legal", "law"],
@@ -687,8 +687,8 @@ class SkillCheckerTests(unittest.TestCase):
     # F-06
     def test_f06_sibling_github_repository_is_unlisted(self):
         for url in (
-            "https://github.com/peterzhang12312-jpg/plaudeapi-agents-evil/blob/main/x",
-            "https://github.com/peterzhang12312-jpg/plaudeapi-agents.evil",
+            "https://github.com/peterzhang12312/plaudeapi-agents-evil/blob/main/x",
+            "https://github.com/peterzhang12312/plaudeapi-agents.evil",
         ):
             with self.subTest(url):
                 self._replace(
@@ -707,8 +707,8 @@ class SkillCheckerTests(unittest.TestCase):
         self._replace(
             "skills/basic-none/SKILL.md",
             "1. Read the supplied material.",
-            "See https://GitHub.com/peterzhang12312-jpg/plaudeapi-agents and "
-            "https://github.com:443/peterzhang12312-jpg/plaudeapi-agents/tree/main\n"
+            "See https://GitHub.com/peterzhang12312/plaudeapi-agents and "
+            "https://github.com:443/peterzhang12312/plaudeapi-agents/tree/main\n"
             "1. Read the supplied material.",
         )
         self._assert_pass()

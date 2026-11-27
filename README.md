@@ -13,13 +13,13 @@ The full list of skills is in `catalog.json` and at https://plaudeapi.com/agents
 Claude Code plugin:
 
 ```
-/plugin marketplace add peterzhang12312-jpg/plaudeapi-agents
+/plugin marketplace add peterzhang12312/plaudeapi-agents
 /plugin install plaudeapi-agents@plaudeapi-agents
 ```
 
 One skill manually (Claude Code or any other agent that reads `SKILL.md` folders):
 
-1. On the [GitHub repository page](https://github.com/peterzhang12312-jpg/plaudeapi-agents), click the green "Code" button, then "Download ZIP", and unzip it (or run `git clone https://github.com/peterzhang12312-jpg/plaudeapi-agents` in a terminal). The unzipped folder is named `plaudeapi-agents-main`; on Windows it may sit inside a second folder of the same name. The skills are in its `skills` folder.
+1. On the [GitHub repository page](https://github.com/peterzhang12312/plaudeapi-agents), click the green "Code" button, then "Download ZIP", and unzip it (or run `git clone https://github.com/peterzhang12312/plaudeapi-agents` in a terminal). The unzipped folder is named `plaudeapi-agents-main`; on Windows it may sit inside a second folder of the same name. The skills are in its `skills` folder.
 2. Copy the whole skill folder, not single files, for example `skills/legal-question-guide`, into your agent's skills folder. For Claude Code that is the hidden `.claude/skills/` folder in your home folder (`~/.claude/skills/` on Mac/Linux, `C:\Users\<your name>\.claude\skills\` on Windows). Create the `.claude` and `skills` folders if they do not exist yet.
 3. Start a new agent session after copying, so the skill is found.
 

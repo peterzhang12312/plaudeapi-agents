@@ -1337,7 +1337,7 @@ def url_allowed(url):
     host = url_host(url)
     if host == "plaudeapi.com":
         return True
-    repo = "/peterzhang12312-jpg/plaudeapi-agents"
+    repo = "/peterzhang12312/plaudeapi-agents"
     return (
         parsed.scheme.lower() == "https"
         and host == "github.com"
