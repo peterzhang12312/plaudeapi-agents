@@ -4,11 +4,11 @@ Open a GitHub security advisory on this repository, or open an issue titled "sec
 
 ## What skills are allowed to do
 
-- No paid service or account is needed to use a skill.
+- The skill files are free, and a skill needs no paid service. Some official databases a skill points to ask you to sign in with an account of your own; the skill says which, and you sign in yourself.
 - Scripts use only the Python standard library or plain shell.
-- A skill contacts the internet only at hosts listed in its `SOURCES.md`, or, where its `SKILL.md` says so, official government sites reached by following links from those hosts. It only reads those pages.
-- A skill never reads passwords, keys, browser data or other credentials.
-- A skill tells you before it sends your content to any outside service.
+- Each skill instructs your agent to read public web pages only at websites listed in its SOURCES.md (or, where its SKILL.md says so, official government pages reached by following links from those sites), if the skill uses the web at all.
+- No skill asks your agent to read passwords, keys, browser data, or other credentials, and included scripts do not access them.
+- Each skill instructs your agent not to send your content to outside websites without asking first. Whatever you type is still processed by your chosen AI agent and its model provider.
 
 ## What happens next
 

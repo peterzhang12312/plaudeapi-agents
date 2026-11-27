@@ -33,7 +33,7 @@
     {
       "slug": "design-search-planner",
       "name": "Design search planner",
-      "summary": "Plans a search for earlier registered designs and design patents that look like your product: class to check, search terms, databases, comparison table.",
+      "summary": "Plans a search for earlier registered designs and design patents that look like your product: class to check, search terms, databases, and a comparison table.",
       "category": "ip",
       "jurisdiction": "multi",
       "added": "2026-11-27",

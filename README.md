@@ -17,33 +17,25 @@ Claude Code plugin:
 /plugin install plaudeapi-agents@plaudeapi-agents
 ```
 
-One skill by hand:
+One skill manually (Claude Code or any other agent that reads `SKILL.md` folders):
 
-```
-git clone https://github.com/peterzhang12312-jpg/plaudeapi-agents
-```
-
-Then copy `skills/<slug>` into your agent's skills folder (for Claude Code: `~/.claude/skills/`).
-
-Any other agent that reads `SKILL.md` folders:
-
-```
-cp -r plaudeapi-agents/skills/<slug> <your agent's skills folder>/
-```
+Select Code -> Download ZIP on [GitHub](https://github.com/peterzhang12312-jpg/plaudeapi-agents) and unzip the folder (or run `git clone https://github.com/peterzhang12312-jpg/plaudeapi-agents` in a terminal). Then copy one skill folder, for example `skills/legal-question-guide`, into your agent's skills folder (for Claude Code: the hidden `.claude/skills/` folder in your home folder, `~/.claude/skills/` on Mac/Linux or `C:\Users\<your name>\.claude\skills\` on Windows).
 
 ## What a skill may and may not do
 
-- The skill files themselves are free and require no separate account or paid legal database, though you must provide your own compatible AI agent (which may require an account or subscription with your AI provider).
+- The skill files are free, and a skill needs no paid service. Some official databases a skill points to ask you to sign in with an account of your own; the skill says which, and you sign in yourself. You provide your own AI agent, which may need an account or subscription with its provider.
 - Scripts use only the Python standard library or plain shell.
-- A skill contacts the internet only at hosts listed in its `SOURCES.md`, or, where its `SKILL.md` says so, official government sites reached by following links from those hosts. It only reads those pages.
-- A skill does not read passwords, keys, browser data, or other credentials.
-- A skill does not send your content to outside websites without asking first. Your prompts are still processed by your chosen AI agent and its model provider.
+- Each skill instructs your agent to read public web pages only at websites listed in its SOURCES.md (or, where its SKILL.md says so, official government pages reached by following links from those sites), if the skill uses the web at all.
+- No skill asks your agent to read passwords, keys, browser data, or other credentials, and included scripts do not access them.
+- Each skill instructs your agent not to send your content to outside websites without asking first. Whatever you type is still processed by your chosen AI agent and its model provider.
 
 ## About these skills
 
 Every skill here deals with legal topics and carries this line:
 
 This skill is a general software tool. It is not legal, medical or financial advice and does not replace a licensed professional.
+
+Each skill is an open-source instruction folder for an AI agent, not a standalone web app. None has been reviewed by a lawyer.
 
 Each skill names the jurisdiction its sources cover and lists its primary sources, with the date they were read, in `SOURCES.md`.
 

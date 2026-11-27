@@ -154,7 +154,7 @@ State all of the following:
   - These were read from WIPO Lex, not from EUR-Lex or EUIPO. Regulation (EU) 2024/2822 of 23 October 2024 amends Regulation 6/2002; the dates it applies from were not confirmed, so tell the person to check the current consolidated text.
   - US design patent (35 U.S.C. 173): 15 years from grant. The MPEP gives 15 years from grant if filed on or after 13 May 2015 and 14 years if filed before.
   - UK registered design term: not read, so do not state it.
-- Courts and intellectual property offices decide infringement and validity. Consult a qualified intellectual property or patent attorney for advice on infringement, registrability, or validity. Say plainly that this plan does not say whether a design is free to use, infringing or registrable.
+- Say plainly that this plan does not say whether a design is free to use, infringing, valid or registrable, and tell the person to take the closest results to a lawyer or patent attorney who handles designs before deciding anything.
 - What would sharpen the search: anything the user did not give, such as "proportions not given".
 - Next steps: run the searches, fill in the table, bring the closest results to a lawyer or patent attorney who handles designs, and re-run the search close to the date of any decision.
 
