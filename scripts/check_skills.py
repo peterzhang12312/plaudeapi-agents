@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from urllib.parse import urlsplit
 
@@ -12,8 +13,10 @@ SLUG_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
-URL_RE = re.compile(r"https?://[^\s<>\"')]+")
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+URL_RE = re.compile(r"https?://[^\s<>\"')\]`]+", re.IGNORECASE)
+MAX_READ_BYTES = 1024 * 1024
+EMAIL_LOCAL_RE = re.compile(r"[A-Za-z0-9._%+-]")
+EMAIL_DOMAIN_RE = re.compile(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 JURISDICTIONS = {"US", "EU", "UK", "CN", "multi"}
 ADVICE_CLASSES = {"none", "legal", "medical", "financial"}
 CATEGORIES = {
@@ -135,7 +138,46 @@ def valid_slug(value):
     )
 
 
+def find_urls(text):
+    return [url.rstrip(".,;:!?") for url in URL_RE.findall(text)]
+
+
+def split_url(url):
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
+
+
+def url_host(url):
+    parsed = split_url(url)
+    if parsed is None:
+        return ""
+    try:
+        host = parsed.hostname
+    except ValueError:
+        host = None
+    return (host or "").rstrip(".").lower()
+
+
+def regular_file(path):
+    return path.is_file() and not path.is_symlink()
+
+
 def read_text(path, root, findings, seen_decode=None):
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        findings.append(finding("R3", path, root, f"cannot read file: {error}"))
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        findings.append(finding("R3", path, root, "not a regular file"))
+        return None
+    if info.st_size > MAX_READ_BYTES:
+        findings.append(finding("R3", path, root, "file is too large to check"))
+        return None
     try:
         return path.read_text(encoding="utf-8", errors="strict")
     except UnicodeDecodeError as error:
@@ -155,18 +197,23 @@ def ignored_parts(path, root):
         parts = path.relative_to(root).parts
     except ValueError:
         return False
-    return ".git" in parts or "__pycache__" in parts
+    return bool(parts) and (parts[0] == ".git" or "__pycache__" in parts)
 
 
 def root_files(root):
     files = []
     for current, directories, names in os.walk(root, followlinks=False):
         current_path = Path(current)
-        directories[:] = [
-            name for name in directories if name not in {".git", "__pycache__"}
-        ]
+        if current_path == Path(root):
+            directories[:] = [
+                name for name in directories if name not in {".git", "__pycache__"}
+            ]
+        else:
+            directories[:] = [name for name in directories if name != "__pycache__"]
         for name in names:
             path = current_path / name
+            if path.is_symlink():
+                continue
             if not ignored_parts(path, root):
                 files.append(path)
     return files
@@ -179,7 +226,7 @@ def skill_directories(root):
     return sorted(
         path
         for path in skills.iterdir()
-        if path.is_dir() and path.name != "__pycache__"
+        if path.is_dir() and not path.is_symlink() and path.name != "__pycache__"
     )
 
 
@@ -292,24 +339,24 @@ def check_r1(skill, root, text):
 
 def script_paths(skill):
     scripts = skill / "scripts"
-    if not scripts.is_dir():
+    if not scripts.is_dir() or scripts.is_symlink():
         return []
     return sorted(
         path
         for path in scripts.iterdir()
-        if path.is_file() and path.suffix in {".py", ".sh"}
+        if regular_file(path) and path.suffix in {".py", ".sh"}
     )
 
 
 def python_tree(text):
     try:
         return ast.parse(text)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
 
 
 def script_uses_network(path, text):
-    if "http://" in text or "https://" in text:
+    if URL_RE.search(text):
         return True
     if path.suffix == ".sh":
         return bool(
@@ -325,21 +372,18 @@ def script_uses_network(path, text):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 if node.module.split(".")[0] in NETWORK_MODULES:
                     return True
-    return bool(
-        re.search(
-            r"^\s*(?:from|import)\s+(?:"
-            + "|".join(sorted(NETWORK_MODULES))
-            + r")(?:\.|\s|$)",
-            text,
-            re.MULTILINE,
-        )
+    pattern = re.compile(
+        r"[ \t]*(?:from|import)\s+(?:"
+        + "|".join(sorted(NETWORK_MODULES))
+        + r")(?:\.|\s|$)"
     )
+    return any(pattern.match(line) for line in text.splitlines())
 
 
 def parse_sources(skill, root, findings, seen_decode):
     path = skill / "SOURCES.md"
     result = {"hosts": set(), "service_hosts": set(), "rows": []}
-    if not path.is_file():
+    if not regular_file(path):
         return result
     text = read_text(path, root, findings, seen_decode)
     if text is None:
@@ -357,10 +401,11 @@ def parse_sources(skill, root, findings, seen_decode):
             findings.append(finding("R3", path, root, f"invalid source row {number}"))
             continue
         source, url, read_on, used_for = cells
-        parsed = urlsplit(url)
+        parsed = split_url(url)
         if (
             not source
             or not re.fullmatch(r"https://\S+", url)
+            or parsed is None
             or parsed.scheme != "https"
             or not parsed.hostname
         ):
@@ -369,7 +414,7 @@ def parse_sources(skill, root, findings, seen_decode):
             findings.append(finding("R3", path, root, f"invalid source date at row {number}"))
         if not used_for.startswith(("primary source:", "service:")):
             findings.append(finding("R3", path, root, f"invalid use at row {number}"))
-        host = (parsed.hostname or "").lower()
+        host = url_host(url)
         if host:
             result["hosts"].add(host)
             if used_for.startswith("service:"):
@@ -392,6 +437,8 @@ def check_r3(skill, root, values, skill_text, scripts, sources, findings, seen_d
         directories[:] = [name for name in directories if name != "__pycache__"]
         for name in names:
             path = current_path / name
+            if path.is_symlink():
+                continue
             relative_name = path.relative_to(skill).as_posix()
             present.add(relative_name)
             allowed = relative_name in required | {"SOURCES.md"} or (
@@ -402,11 +449,15 @@ def check_r3(skill, root, values, skill_text, scripts, sources, findings, seen_d
             if not allowed:
                 findings.append(finding("R3", path, root, "file is not allowed"))
             try:
-                if path.stat().st_size >= 200 * 1024:
-                    findings.append(finding("R3", path, root, "file is not under 200 KB"))
+                too_large = path.stat().st_size >= 200 * 1024
             except OSError as error:
+                too_large = True
                 findings.append(finding("R3", path, root, f"cannot stat file: {error}"))
-            read_text(path, root, findings, seen_decode)
+            else:
+                if too_large:
+                    findings.append(finding("R3", path, root, "file is not under 200 KB"))
+            if not too_large:
+                read_text(path, root, findings, seen_decode)
         for name in directories:
             path = current_path / name
             relative_parts = path.relative_to(skill).parts
@@ -417,16 +468,16 @@ def check_r3(skill, root, values, skill_text, scripts, sources, findings, seen_d
         findings.append(finding("R3", skill / name, root, "required file is missing"))
     for name in ("examples/input.md", "examples/expected-shape.md"):
         path = skill / name
-        if path.is_file():
+        if regular_file(path):
             text = read_text(path, root, findings, seen_decode)
             if text is not None and not text.strip():
                 findings.append(finding("R3", path, root, "example file is empty"))
     if skill_text is not None and len(skill_text.splitlines()) > 400:
         findings.append(finding("R3", skill / "SKILL.md", root, "SKILL.md exceeds 400 lines"))
     network = any(script_uses_network(path, text) for path, text in scripts)
-    non_allowlisted_url = any(not url_allowed(url) for url in URL_RE.findall(skill_text or ""))
+    non_allowlisted_url = any(not url_allowed(url) for url in find_urls(skill_text or ""))
     sources_required = values.get("metadata.advice_class") != "none" or network or non_allowlisted_url
-    if sources_required and not (skill / "SOURCES.md").is_file():
+    if sources_required and not regular_file(skill / "SOURCES.md"):
         findings.append(finding("R3", skill / "SOURCES.md", root, "SOURCES.md is required"))
     return network
 
@@ -467,10 +518,82 @@ def check_r2(root, findings, seen_decode):
 
 
 def optional_secret(name, skill_text):
+    pattern = r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])"
     for paragraph in re.split(r"(?:\r?\n){2,}", skill_text):
-        if name in paragraph and "optional" in paragraph.lower():
+        if re.search(pattern, paragraph) and "optional" in paragraph.lower():
             return True
     return False
+
+
+ENV_CALLS = {"os.getenv", "os.environ.get", "os.environ.pop", "os.environ.setdefault"}
+
+
+def attribute_chain(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return list(reversed(parts))
+    return None
+
+
+def resolve(node, imports):
+    chain = attribute_chain(node)
+    if not chain:
+        return []
+    bases = imports.get(chain[0], {chain[0]})
+    return [".".join([base] + chain[1:]) for base in sorted(bases)]
+
+
+def build_imports(tree):
+    imports = {}
+
+    def add(name, target):
+        imports.setdefault(name, set()).add(target)
+
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if alias.asname:
+                    add(alias.asname, alias.name)
+                else:
+                    add(top, top)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                if alias.name != "*":
+                    add(alias.asname or alias.name, f"{node.module}.{alias.name}")
+    for _ in range(3):
+        for node in nodes:
+            if isinstance(node, ast.Assign) and isinstance(node.value, (ast.Name, ast.Attribute)):
+                targets = resolve(node.value, imports)
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        for value in targets:
+                            add(target.id, value)
+    return imports
+
+
+def python_secret_names(text):
+    names = set()
+    tree = python_tree(text)
+    if tree is None:
+        return names
+    imports = build_imports(tree)
+    for node in ast.walk(tree):
+        key = None
+        if isinstance(node, ast.Call) and node.args:
+            if any(value in ENV_CALLS for value in resolve(node.func, imports)):
+                key = node.args[0]
+        elif isinstance(node, ast.Subscript):
+            if any(value == "os.environ" for value in resolve(node.value, imports)):
+                key = node.slice
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            names.add(key.value)
+    return names
 
 
 def check_r4(skill, root, skill_text, scripts):
@@ -486,14 +609,15 @@ def check_r4(skill, root, skill_text, scripts):
         for phrase in paid:
             if phrase in lowered:
                 findings.append(finding("R4", path, root, "paid access is required"))
-    secret_names = set()
     for path, text in scripts:
+        secret_names = set()
         if path.suffix == ".py":
             patterns = [
                 r"os\.environ\s*\[\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\s*\]",
                 r"os\.environ\.get\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]",
                 r"os\.getenv\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]",
             ]
+            secret_names.update(python_secret_names(text))
         else:
             patterns = [r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"]
         for pattern in patterns:
@@ -503,7 +627,6 @@ def check_r4(skill, root, skill_text, scripts):
                 name, skill_text
             ):
                 findings.append(finding("R4", path, root, f"credential variable {name}"))
-        secret_names.clear()
     return findings
 
 
@@ -528,21 +651,158 @@ def check_r5(skill, root, scripts):
     return findings
 
 
-def dotted_name(node, imports):
-    if isinstance(node, ast.Name):
-        return imports.get(node.id, node.id)
-    if isinstance(node, ast.Attribute):
-        base = dotted_name(node.value, imports)
-        return f"{base}.{node.attr}" if base else None
-    return None
+DANGEROUS_BARE = {"eval", "exec", "compile", "__import__"}
+DANGEROUS_CALLS = (
+    {
+        "os.system",
+        "os.popen",
+        "importlib.import_module",
+        "importlib.util.spec_from_file_location",
+        "importlib.util.module_from_spec",
+        "importlib.util.spec_from_loader",
+        "pickle.load",
+        "pickle.loads",
+        "pickle.Unpickler",
+        "_pickle.load",
+        "_pickle.loads",
+        "_pickle.Unpickler",
+        "marshal.load",
+        "marshal.loads",
+        "pty.spawn",
+        "asyncio.create_subprocess_shell",
+    }
+    | DANGEROUS_BARE
+    | {
+        prefix + "." + name
+        for prefix in ("builtins", "__builtins__")
+        for name in DANGEROUS_BARE
+    }
+)
+DANGEROUS_PREFIXES = (
+    "os.exec",
+    "os.spawn",
+    "os.posix_spawn",
+    "runpy.",
+    "importlib.machinery.",
+)
+SENSITIVE_MODULES = {
+    "os",
+    "importlib",
+    "pickle",
+    "_pickle",
+    "marshal",
+    "runpy",
+    "ctypes",
+    "_ctypes",
+    "builtins",
+    "subprocess",
+    "pty",
+}
+
+
+def false_constant(node):
+    return isinstance(node, ast.Constant) and (
+        node.value is None
+        or node.value is False
+        or (type(node.value) is int and node.value == 0)
+    )
+
+
+def dict_enables_shell(node):
+    if not isinstance(node, ast.Dict):
+        return False
+    for key, value in zip(node.keys, node.values):
+        if isinstance(key, ast.Constant) and key.value == "shell" and not false_constant(value):
+            return True
+    return False
+
+
+def python_dangerous(tree):
+    imports = build_imports(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name.split(".")[0] in {"ctypes", "_ctypes"} for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top = node.module.split(".")[0]
+            if top in {"ctypes", "_ctypes"}:
+                return True
+            if top in SENSITIVE_MODULES and any(alias.name == "*" for alias in node.names):
+                return True
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and node.id in DANGEROUS_BARE:
+                return True
+        elif isinstance(node, ast.Call):
+            names = resolve(node.func, imports)
+            for name in names:
+                if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
+                    return True
+            if "getattr" in names or "builtins.getattr" in names:
+                if node.args:
+                    for target in resolve(node.args[0], imports):
+                        if target.split(".")[0] in SENSITIVE_MODULES | {"__builtins__"}:
+                            return True
+            for keyword in node.keywords:
+                if keyword.arg == "shell" and not false_constant(keyword.value):
+                    return True
+                if keyword.arg is None:
+                    if dict_enables_shell(keyword.value):
+                        return True
+                    if not isinstance(keyword.value, ast.Dict) and any(
+                        name.startswith("subprocess.") for name in names
+                    ):
+                        return True
+    return False
+
+
+def pipes_to_shell(text, shells):
+    joined = re.sub(r"\\\r?\n", " ", text)
+    pattern = re.compile(
+        r"\s*(?:env\s+)?(?:/[\w./-]*/)?(?:" + shells + r")(?![\w-])"
+    )
+    for line in joined.splitlines():
+        if "|" not in line:
+            continue
+        found = re.search(r"\b(?:curl|wget)\b", line)
+        if not found:
+            continue
+        for segment in line[found.end() :].split("|")[1:]:
+            if pattern.match(segment):
+                return True
+    return False
+
+
+def shell_rm_dangerous(text):
+    joined = re.sub(r"\\\r?\n", " ", text)
+    for line in joined.splitlines():
+        for found in re.finditer(r"(?<![\w-])rm(?=\s)", line):
+            tokens = re.split(r"[;&|]", line[found.end() :], maxsplit=1)[0].split()
+            recursive = forced = False
+            targets = []
+            for token in tokens:
+                if token.startswith("--"):
+                    recursive = recursive or token == "--recursive"
+                    forced = forced or token == "--force"
+                elif token.startswith("-") and len(token) > 1:
+                    recursive = recursive or any(c in "rR" for c in token[1:])
+                    forced = forced or "f" in token[1:]
+                else:
+                    targets.append(token.strip("\"'"))
+            if recursive and forced and any(
+                target.startswith(("/", "~", "$HOME", "${HOME}")) for target in targets
+            ):
+                return True
+    return False
 
 
 def check_r6(root, scripts):
     findings = []
     for path, text in scripts:
         if path.suffix == ".sh":
-            if any(value in text for value in ("eval ", "sudo ", "rm -rf /", "rm -rf ~")) or re.search(
-                r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash)\b", text
+            if (
+                re.search(r"(?<![\w-])(?:eval|sudo)(?=\s)", text)
+                or shell_rm_dangerous(text)
+                or pipes_to_shell(text.lower(), r"sh|bash|zsh|dash|ksh|python[0-9.]*")
             ):
                 findings.append(finding("R6", path, root, "dangerous shell operation"))
             continue
@@ -550,59 +810,43 @@ def check_r6(root, scripts):
         if tree is None:
             findings.append(finding("R6", path, root, "Python script does not parse"))
             continue
-        imports = {}
-        dangerous = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    imports[alias.asname or top] = alias.name if alias.asname else top
-                    if top == "ctypes":
-                        dangerous = True
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                if node.module.split(".")[0] == "ctypes":
-                    dangerous = True
-                for alias in node.names:
-                    imports[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = dotted_name(node.func, imports)
-            if isinstance(node.func, ast.Name) and node.func.id in {
-                "eval",
-                "exec",
-                "compile",
-                "__import__",
-            }:
-                dangerous = True
-            if name in {
-                "os.system",
-                "os.popen",
-                "importlib.import_module",
-                "pickle.load",
-                "pickle.loads",
-                "marshal.load",
-                "marshal.loads",
-            } or (name and (name.startswith("os.exec") or name.startswith("os.spawn") or name.startswith("runpy."))):
-                dangerous = True
-            if any(
-                keyword.arg == "shell"
-                and isinstance(keyword.value, ast.Constant)
-                and keyword.value.value is True
-                for keyword in node.keywords
-            ):
-                dangerous = True
-        if dangerous:
+        if python_dangerous(tree):
             findings.append(finding("R6", path, root, "dangerous Python operation"))
     return findings
 
 
 def url_allowed(url):
-    parsed = urlsplit(url)
-    host = (parsed.hostname or "").lower()
-    return host == "plaudeapi.com" or url.startswith(
-        "https://github.com/peterzhang12312-jpg/plaudeapi-agents"
+    parsed = split_url(url)
+    if parsed is None:
+        return False
+    host = url_host(url)
+    if host == "plaudeapi.com":
+        return True
+    repo = "/peterzhang12312-jpg/plaudeapi-agents"
+    return (
+        parsed.scheme.lower() == "https"
+        and host == "github.com"
+        and (parsed.path == repo or parsed.path.startswith(repo + "/"))
     )
+
+
+PATH_BUILDERS = {"os.path.join", "pathlib.Path", "pathlib.PurePath"}
+
+
+def joined_path_strings(text):
+    tree = python_tree(text)
+    if tree is None:
+        return []
+    imports = build_imports(tree)
+    result = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        if not any(name in PATH_BUILDERS for name in resolve(node.func, imports)):
+            continue
+        if all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args):
+            result.append("/".join(arg.value.strip("/\\") for arg in node.args))
+    return result
 
 
 def check_r7(skill, root, skill_text, scripts, sources):
@@ -635,14 +879,20 @@ def check_r7(skill, root, skill_text, scripts, sources):
         "cmdkey",
     ]
     for path, text in [(skill / "SKILL.md", skill_text)] + scripts:
-        for url in URL_RE.findall(text):
-            parsed = urlsplit(url)
-            host = (parsed.hostname or "").lower()
+        for url in find_urls(text):
+            parsed = split_url(url)
+            host = url_host(url)
             if not url_allowed(url) and host not in sources["hosts"]:
                 findings.append(finding("R7", path, root, f"7a unlisted host {host}"))
-            if parsed.scheme.lower() == "http" and host not in {"localhost", "127.0.0.1"}:
+            if parsed is not None and parsed.scheme.lower() == "http" and host not in {
+                "localhost",
+                "127.0.0.1",
+            }:
                 findings.append(finding("R7", path, root, f"7b insecure URL host {host}"))
-        if any(value in text for value in sensitive):
+        scanned = text
+        if path.suffix == ".py":
+            scanned = text + "\n" + "\n".join("/" + value for value in joined_path_strings(text))
+        if any(value in scanned for value in sensitive):
             findings.append(finding("R7", path, root, "7c sensitive path reference"))
     return findings
 
@@ -689,8 +939,11 @@ def check_r8(skill, root, skill_text, scripts, values):
     ]
     for path, text in [(skill / "SKILL.md", skill_text)] + scripts:
         lowered = text.lower()
-        bad = any(value in lowered for value in blocked) or bool(
-            re.search(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh|python)\b", lowered)
+        spaced = re.sub(r"[ \t]+", " ", lowered)
+        bad = (
+            any(value in spaced for value in blocked)
+            or bool(re.search(r"[$<]\(\s*(?:curl|wget)\b", lowered))
+            or pipes_to_shell(lowered, r"sh|bash|zsh|python[0-9.]*")
         )
         if bad:
             findings.append(finding("R8", path, root, "install or execution command is not allowed"))
@@ -707,6 +960,18 @@ def outside_fences(text):
         if not in_fence:
             lines.append(line)
     return lines, in_fence
+
+
+def text_before_limits(source):
+    kept = []
+    in_fence = False
+    for line in source.splitlines():
+        if line.startswith("```") or line.startswith("~~~"):
+            in_fence = not in_fence
+        elif not in_fence and line == "## Limits":
+            break
+        kept.append(line)
+    return "\n".join(kept).lower()
 
 
 def check_r9(skill, root, skill_text, network, sources):
@@ -729,7 +994,7 @@ def check_r9(skill, root, skill_text, network, sources):
     findings = []
     if any(value in lowered for value in phrases):
         findings.append(finding("R9", path, root, "hidden or hostile instruction"))
-    before_limits = lowered.split("## limits", 1)[0]
+    before_limits = text_before_limits(normalized)
     if re.search(r"bypass.{0,40}(permission|captcha|paywall|rate limit|login)", before_limits, re.DOTALL):
         findings.append(finding("R9", path, root, "bypass instruction"))
     service = bool(sources["service_hosts"])
@@ -792,14 +1057,15 @@ def load_json(path, root, rule):
         return None, findings
     try:
         return json.loads(text), []
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as error:
         return None, [finding(rule, path, root, f"invalid JSON: {error}")]
 
 
 def one_sentence(value):
     if not isinstance(value, str) or not value.endswith((".", "!", "?")):
         return False
-    return len(re.findall(r"[.!?](?:\s|$)", value)) == 1
+    folded = re.sub(r"(?:\b[A-Za-z]\.){2,}(?=\s+\S)", "X", value)
+    return len(re.findall(r"[.!?](?:\s|$)", folded)) == 1
 
 
 def catalog_entry_findings(entry, index, path, root):
@@ -846,7 +1112,7 @@ def check_r13(root, selected=None):
         return findings
     if not isinstance(catalog, dict):
         return [finding("R13", path, root, "catalog must be an object")]
-    if catalog.get("schema") != 1:
+    if type(catalog.get("schema")) is not int or catalog.get("schema") != 1:
         findings.append(finding("R13", path, root, "schema must be 1"))
     if real_date(catalog.get("updated")) is None:
         findings.append(finding("R13", path, root, "updated date is invalid"))
@@ -890,7 +1156,11 @@ def check_r13(root, selected=None):
             if entry.get(key) != value:
                 findings.append(finding("R13", path, root, f"{slug} {key} does not match"))
         scripts = skill / "scripts"
-        has_scripts = scripts.is_dir() and any(path.is_file() for path in scripts.iterdir())
+        has_scripts = (
+            scripts.is_dir()
+            and not scripts.is_symlink()
+            and any(regular_file(item) for item in scripts.iterdir())
+        )
         if entry.get("has_scripts") is not has_scripts:
             findings.append(finding("R13", path, root, f"{slug} has_scripts does not match"))
     return findings
@@ -910,6 +1180,8 @@ def check_r14(root):
         return findings
     if not exact_keys(plugin, PLUGIN_FIELDS) or not exact_keys(plugin.get("author"), {"name", "url"}):
         findings.append(finding("R14", plugin_path, root, "plugin keys are invalid"))
+    if not isinstance(plugin, dict):
+        return findings
     valid_market = (
         exact_keys(market, MARKETPLACE_FIELDS)
         and exact_keys(market.get("owner"), {"name", "url"})
@@ -925,9 +1197,25 @@ def check_r14(root):
     if item.get("source") != "./" or item.get("name") != plugin.get("name"):
         findings.append(finding("R14", market_path, root, "marketplace plugin identity is invalid"))
     versions = [plugin.get("version"), item.get("version")]
-    if len(set(versions)) != 1 or not isinstance(versions[0], str) or not re.fullmatch(r"0\.\d+\.0", versions[0]):
+    if (
+        not all(isinstance(value, str) for value in versions)
+        or versions[0] != versions[1]
+        or not re.fullmatch(r"0\.\d+\.0", versions[0])
+    ):
         findings.append(finding("R14", market_path, root, "plugin versions are invalid"))
     return findings
+
+
+def email_domains(text):
+    domains = []
+    position = text.find("@")
+    while position != -1:
+        if position > 0 and EMAIL_LOCAL_RE.fullmatch(text[position - 1]):
+            match = EMAIL_DOMAIN_RE.match(text, position + 1, position + 1 + 260)
+            if match:
+                domains.append(match.group(0).lower())
+        position = text.find("@", position + 1)
+    return domains
 
 
 def check_r15(root, findings, seen_decode):
@@ -939,8 +1227,7 @@ def check_r15(root, findings, seen_decode):
         text = read_text(path, root, findings, seen_decode)
         if text is None:
             continue
-        for match in EMAIL_RE.finditer(text):
-            domain = match.group(0).rsplit("@", 1)[1].lower()
+        for domain in email_domains(text):
             if domain not in {"example.com", "example.org", "example.net"} and not domain.endswith(".example"):
                 result.append(finding("R15", path, root, "e-mail address is not allowed"))
     return result
@@ -1037,7 +1324,9 @@ def parse_arguments(arguments):
     if not root.is_dir():
         return None, None, f"missing root {safe(root)}"
     root = root.resolve()
-    if selected is not None and not (root / "skills" / selected).is_dir():
+    if selected is not None and selected not in {
+        folder.name for folder in skill_directories(root)
+    }:
         return None, None, f"unknown skill {safe(selected)}"
     return root, selected, None
 
@@ -1047,7 +1336,10 @@ def main(arguments=None, output=print):
     if error is not None:
         output(f"ERROR {error}")
         return 2
-    findings = run_checks(root, selected)
+    try:
+        findings = run_checks(root, selected)
+    except Exception as error:
+        findings = [finding("R3", root, root, f"checker error {type(error).__name__}")]
     findings.sort(key=lambda item: (item[0], item[1], item[2]))
     for rule, path, message in findings:
         output(f"FAIL {rule} {path}: {message}")
