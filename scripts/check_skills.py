@@ -160,11 +160,49 @@ def url_host(url):
     return (host or "").rstrip(".").lower()
 
 
+def is_reparse_or_link(path):
+    try:
+        if os.path.islink(path):
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(path):
+            return True
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in (
+        0xA000000C,
+        0xA0000003,
+    )
+
+
+def resolved_inside(path, root):
+    try:
+        return Path(os.path.realpath(path)).is_relative_to(Path(os.path.realpath(root)))
+    except (OSError, ValueError):
+        return False
+
+
+def link_in_path(path, root):
+    try:
+        parts = Path(path).relative_to(root).parts
+    except ValueError:
+        return True
+    current = Path(root)
+    for part in parts:
+        current = current / part
+        if is_reparse_or_link(current):
+            return True
+    return False
+
+
 def regular_file(path):
-    return path.is_file() and not path.is_symlink()
+    return path.is_file() and not is_reparse_or_link(path)
 
 
 def read_text(path, root, findings, seen_decode=None):
+    if link_in_path(path, root) or not resolved_inside(path, root):
+        return None
     try:
         info = os.lstat(path)
     except OSError as error:
@@ -204,15 +242,17 @@ def root_files(root):
     files = []
     for current, directories, names in os.walk(root, followlinks=False):
         current_path = Path(current)
+        skipped = {"__pycache__"}
         if current_path == Path(root):
-            directories[:] = [
-                name for name in directories if name not in {".git", "__pycache__"}
-            ]
-        else:
-            directories[:] = [name for name in directories if name != "__pycache__"]
+            skipped.add(".git")
+        directories[:] = [
+            name
+            for name in directories
+            if name not in skipped and not is_reparse_or_link(current_path / name)
+        ]
         for name in names:
             path = current_path / name
-            if path.is_symlink():
+            if is_reparse_or_link(path):
                 continue
             if not ignored_parts(path, root):
                 files.append(path)
@@ -221,12 +261,15 @@ def root_files(root):
 
 def skill_directories(root):
     skills = root / "skills"
-    if not skills.is_dir():
+    if not skills.is_dir() or is_reparse_or_link(skills) or not resolved_inside(skills, root):
         return []
     return sorted(
         path
         for path in skills.iterdir()
-        if path.is_dir() and not path.is_symlink() and path.name != "__pycache__"
+        if path.is_dir()
+        and not is_reparse_or_link(path)
+        and resolved_inside(path, root)
+        and path.name != "__pycache__"
     )
 
 
@@ -339,7 +382,7 @@ def check_r1(skill, root, text):
 
 def script_paths(skill):
     scripts = skill / "scripts"
-    if not scripts.is_dir() or scripts.is_symlink():
+    if not scripts.is_dir() or is_reparse_or_link(scripts):
         return []
     return sorted(
         path
@@ -434,10 +477,14 @@ def check_r3(skill, root, values, skill_text, scripts, sources, findings, seen_d
     present = set()
     for current, directories, names in os.walk(skill, followlinks=False):
         current_path = Path(current)
-        directories[:] = [name for name in directories if name != "__pycache__"]
+        directories[:] = [
+            name
+            for name in directories
+            if name != "__pycache__" and not is_reparse_or_link(current_path / name)
+        ]
         for name in names:
             path = current_path / name
-            if path.is_symlink():
+            if is_reparse_or_link(path):
                 continue
             relative_name = path.relative_to(skill).as_posix()
             present.add(relative_name)
@@ -488,8 +535,11 @@ def check_symlinks(root):
         current_path = Path(current)
         for name in directories + names:
             path = current_path / name
-            if path.is_symlink():
+            if is_reparse_or_link(path):
                 findings.append(finding("R3", path, root, "symlink is not allowed"))
+        directories[:] = [
+            name for name in directories if not is_reparse_or_link(current_path / name)
+        ]
     return findings
 
 
@@ -670,6 +720,7 @@ DANGEROUS_CALLS = (
         "marshal.loads",
         "pty.spawn",
         "asyncio.create_subprocess_shell",
+        "sys.modules",
     }
     | DANGEROUS_BARE
     | {
@@ -700,6 +751,19 @@ SENSITIVE_MODULES = {
 }
 
 
+DANGEROUS_ATTRS = {"__globals__", "__builtins__", "__subclasses__", "__import__"}
+SUBPROCESS_ATTRS = {
+    "run",
+    "Popen",
+    "call",
+    "check_call",
+    "check_output",
+    "getoutput",
+    "getstatusoutput",
+}
+FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
 def false_constant(node):
     return isinstance(node, ast.Constant) and (
         node.value is None
@@ -708,17 +772,255 @@ def false_constant(node):
     )
 
 
-def dict_enables_shell(node):
-    if not isinstance(node, ast.Dict):
-        return False
-    for key, value in zip(node.keys, node.values):
-        if isinstance(key, ast.Constant) and key.value == "shell" and not false_constant(value):
-            return True
-    return False
+def attr_name_dangerous(target, attr):
+    full = target + "." + attr
+    return (
+        full in DANGEROUS_CALLS
+        or full.startswith(DANGEROUS_PREFIXES)
+        or attr in DANGEROUS_BARE
+        or attr in DANGEROUS_ATTRS
+        or attr in {"__dict__", "system", "popen", "import_module", "modules"}
+        or attr.startswith(("posix_spawn", "spawn", "exec"))
+        or (target.split(".")[0] == "subprocess" and attr in SUBPROCESS_ATTRS)
+    )
+
+
+def sensitive_target(name):
+    return name.split(".")[0] in SENSITIVE_MODULES | {"__builtins__"}
+
+
+def python_bindings(tree):
+    result = {}
+
+    def add(name, value=None):
+        result.setdefault(name, []).append(value)
+
+    parents = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            parent = parents.get(node)
+            if isinstance(parent, ast.Assign) and parent.targets == [node]:
+                add(node.id, parent.value)
+            elif isinstance(parent, ast.AnnAssign) and parent.target is node and parent.value:
+                add(node.id, parent.value)
+            else:
+                add(node.id)
+        elif isinstance(node, ast.arg):
+            add(node.arg)
+        elif isinstance(node, FUNCTION_NODES + (ast.ClassDef,)):
+            add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                add(name)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            add(node.rest)
+    return parents, result
+
+
+def scope_names(scope):
+    names = set()
+    if isinstance(scope, FUNCTION_NODES + (ast.Lambda,)):
+        arguments = scope.args
+        for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs:
+            names.add(arg.arg)
+        for arg in (arguments.vararg, arguments.kwarg):
+            if arg is not None:
+                names.add(arg.arg)
+    stack = [scope.body] if isinstance(scope, ast.Lambda) else list(scope.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, FUNCTION_NODES + (ast.ClassDef,)):
+            names.add(node.name)
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        stack.extend(ast.iter_child_nodes(node))
+    return names
 
 
 def python_dangerous(tree):
     imports = build_imports(tree)
+    parents, bindings = python_bindings(tree)
+    scope_cache = {}
+    constraints = []
+
+    def in_body(child, scope):
+        if isinstance(scope, ast.Lambda):
+            return child is scope.body
+        return child in scope.body
+
+    def locally_bound(node):
+        child = node
+        current = parents.get(node)
+        while current is not None:
+            if isinstance(current, FUNCTION_NODES + (ast.Lambda, ast.Module)) and (
+                isinstance(current, ast.Module) or in_body(child, current)
+            ):
+                if current not in scope_cache:
+                    scope_cache[current] = scope_names(current)
+                if node.id in scope_cache[current]:
+                    return True
+            child, current = current, parents.get(current)
+        return False
+
+    def enclosing_function(node):
+        child = node
+        current = parents.get(node)
+        while current is not None:
+            if isinstance(current, FUNCTION_NODES + (ast.Lambda,)) and in_body(child, current):
+                return current
+            child, current = current, parents.get(current)
+        return None
+
+    def once_value(name):
+        values = bindings.get(name)
+        if values and len(values) == 1:
+            return values[0]
+        return None
+
+    def safe_unpack_use(node):
+        parent = parents.get(node)
+        if isinstance(parent, ast.keyword) and parent.arg is None:
+            return True
+        if isinstance(parent, ast.Dict):
+            return any(
+                key is None and value is node for key, value in zip(parent.keys, parent.values)
+            )
+        return False
+
+    def all_uses_unpack(name, within=None):
+        for node in ast.walk(within if within is not None else tree):
+            if isinstance(node, ast.Name) and node.id == name:
+                if isinstance(node.ctx, ast.Load):
+                    if not safe_unpack_use(node):
+                        return False
+        return True
+
+    def dict_ok(node):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if key is None:
+                    if not dict_name_ok(value):
+                        return False
+                elif not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                    return False
+                elif key.value == "shell" and not false_constant(value):
+                    return False
+            return True
+        return False
+
+    def dict_name_ok(node):
+        if isinstance(node, ast.Dict):
+            return dict_ok(node)
+        if isinstance(node, ast.Name):
+            value = once_value(node.id)
+            return isinstance(value, ast.Dict) and dict_ok(value) and all_uses_unpack(node.id)
+        return False
+
+    def tracked_parameter(node, kind):
+        function = enclosing_function(node)
+        if (
+            not isinstance(function, FUNCTION_NODES)
+            or not isinstance(parents.get(function), ast.Module)
+            or function.decorator_list
+            or len(bindings.get(function.name, [])) != 1
+        ):
+            return False
+        arguments = function.args
+        if node.id not in [
+            arg.arg for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs
+        ]:
+            return False
+        for inner in ast.walk(function):
+            if isinstance(inner, ast.Name) and inner.id == node.id:
+                if isinstance(inner.ctx, ast.Store):
+                    return False
+        if kind == "opts" and not all_uses_unpack(node.id, function):
+            return False
+        constraints.append((function, node.id, kind))
+        return True
+
+    def shell_value_ok(node):
+        if false_constant(node):
+            return True
+        if isinstance(node, ast.Name):
+            value = once_value(node.id)
+            if value is not None and false_constant(value):
+                return True
+            return tracked_parameter(node, "shell")
+        return False
+
+    def opts_value_ok(node):
+        if isinstance(node, ast.Name):
+            value = once_value(node.id)
+            if isinstance(value, ast.Dict):
+                return dict_ok(value) and all_uses_unpack(node.id)
+            return tracked_parameter(node, "opts")
+        return dict_ok(node)
+
+    def call_argument(call, function, parameter):
+        for keyword in call.keywords:
+            if keyword.arg == parameter:
+                return keyword.value
+        arguments = function.args
+        positional = [arg.arg for arg in arguments.posonlyargs + arguments.args]
+        if parameter in positional:
+            index = positional.index(parameter)
+            if index < len(call.args):
+                return call.args[index]
+            offset = index - (len(positional) - len(arguments.defaults))
+            return arguments.defaults[offset] if offset >= 0 else None
+        names = [arg.arg for arg in arguments.kwonlyargs]
+        return arguments.kw_defaults[names.index(parameter)]
+
+    def constraints_hold():
+        for function, parameter, kind in constraints:
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Name)
+                    and isinstance(node.ctx, ast.Load)
+                    and node.id == function.name
+                ):
+                    continue
+                call = parents.get(node)
+                if not (isinstance(call, ast.Call) and call.func is node):
+                    return False
+                if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+                    keyword.arg is None for keyword in call.keywords
+                ):
+                    return False
+                value = call_argument(call, function, parameter)
+                if value is None:
+                    continue
+                if kind == "shell":
+                    ok = false_constant(value) or (
+                        isinstance(value, ast.Name)
+                        and once_value(value.id) is not None
+                        and false_constant(once_value(value.id))
+                    )
+                else:
+                    ok = (isinstance(value, ast.Dict) and dict_ok(value)) or (
+                        isinstance(value, ast.Name)
+                        and isinstance(once_value(value.id), ast.Dict)
+                        and dict_ok(once_value(value.id))
+                        and all_uses_unpack(value.id)
+                    )
+                if not ok:
+                    return False
+        return True
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(alias.name.split(".")[0] in {"ctypes", "_ctypes"} for alias in node.names):
@@ -730,7 +1032,24 @@ def python_dangerous(tree):
             if top in SENSITIVE_MODULES and any(alias.name == "*" for alias in node.names):
                 return True
         elif isinstance(node, ast.Name):
-            if isinstance(node.ctx, ast.Load) and node.id in DANGEROUS_BARE:
+            if not isinstance(node.ctx, ast.Load):
+                continue
+            if node.id == "__builtins__":
+                return True
+            if node.id in DANGEROUS_BARE and locally_bound(node):
+                continue
+            for name in resolve(node, imports):
+                if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
+                    return True
+        elif isinstance(node, ast.Attribute):
+            if node.attr in DANGEROUS_ATTRS:
+                return True
+            for name in resolve(node, imports):
+                if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
+                    return True
+            if node.attr == "__dict__" and any(
+                sensitive_target(name) for name in resolve(node.value, imports)
+            ):
                 return True
         elif isinstance(node, ast.Call):
             names = resolve(node.func, imports)
@@ -738,25 +1057,58 @@ def python_dangerous(tree):
                 if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
                     return True
             if "getattr" in names or "builtins.getattr" in names:
-                if node.args:
-                    for target in resolve(node.args[0], imports):
-                        if target.split(".")[0] in SENSITIVE_MODULES | {"__builtins__"}:
+                if len(node.args) >= 2:
+                    targets = [
+                        name for name in resolve(node.args[0], imports) if sensitive_target(name)
+                    ]
+                    attribute = node.args[1]
+                    if targets:
+                        if not (
+                            isinstance(attribute, ast.Constant)
+                            and isinstance(attribute.value, str)
+                        ):
                             return True
-            for keyword in node.keywords:
-                if keyword.arg == "shell" and not false_constant(keyword.value):
+                        if any(attr_name_dangerous(name, attribute.value) for name in targets):
+                            return True
+            if any(name in {"globals", "locals", "builtins.globals", "builtins.locals"} for name in names):
+                return True
+            if any(name in {"vars", "builtins.vars"} for name in names):
+                if not node.args or any(
+                    sensitive_target(name) for name in resolve(node.args[0], imports)
+                ):
                     return True
-                if keyword.arg is None:
-                    if dict_enables_shell(keyword.value):
+            if any(name in {"operator.attrgetter", "operator.methodcaller"} for name in names):
+                if "operator.methodcaller" in names:
+                    arguments = node.args[:1]
+                else:
+                    arguments = node.args
+                for argument in arguments:
+                    if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
                         return True
-                    if not isinstance(keyword.value, ast.Dict) and any(
-                        name.startswith("subprocess.") for name in names
-                    ):
+                    last = argument.value.split(".")[-1]
+                    if attr_name_dangerous("operator", last):
                         return True
-    return False
+            for keyword in node.keywords:
+                if keyword.arg == "shell":
+                    if not shell_value_ok(keyword.value):
+                        return True
+                elif keyword.arg is None:
+                    if isinstance(keyword.value, ast.Dict):
+                        if not dict_ok(keyword.value):
+                            return True
+                    elif any(name.startswith("subprocess.") for name in names):
+                        if not opts_value_ok(keyword.value):
+                            return True
+    return not constraints_hold()
 
 
-def pipes_to_shell(text, shells):
+def pipes_to_shell(text, shells, markdown=False):
+    if markdown:
+        text = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("|")
+        )
     joined = re.sub(r"\\\r?\n", " ", text)
+    joined = re.sub(r"\|[ \t]*(?:\r?\n[ \t]*)+", "| ", joined)
     pattern = re.compile(
         r"\s*(?:env\s+)?(?:/[\w./-]*/)?(?:" + shells + r")(?![\w-])"
     )
@@ -830,7 +1182,36 @@ def url_allowed(url):
     )
 
 
-PATH_BUILDERS = {"os.path.join", "pathlib.Path", "pathlib.PurePath"}
+PATH_BUILDERS = {
+    "os.path.join",
+    "posixpath.join",
+    "ntpath.join",
+    "pathlib.Path",
+    "pathlib.PurePath",
+    "pathlib.PosixPath",
+    "pathlib.WindowsPath",
+    "pathlib.PurePosixPath",
+    "pathlib.PureWindowsPath",
+}
+
+
+def path_components(node, imports):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return path_components(node.left, imports) + path_components(node.right, imports)
+    if isinstance(node, ast.Call):
+        if any(name in PATH_BUILDERS for name in resolve(node.func, imports)):
+            parts = []
+            for arg in node.args:
+                parts.extend(path_components(arg, imports))
+            return parts or [None]
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "joinpath":
+            parts = path_components(node.func.value, imports)
+            for arg in node.args:
+                parts.extend(path_components(arg, imports))
+            return parts
+    return [None]
 
 
 def joined_path_strings(text):
@@ -840,12 +1221,29 @@ def joined_path_strings(text):
     imports = build_imports(tree)
     result = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            pass
+        elif isinstance(node, ast.Call) and node.args:
+            is_builder = any(name in PATH_BUILDERS for name in resolve(node.func, imports))
+            if not is_builder and not (
+                isinstance(node.func, ast.Attribute) and node.func.attr == "joinpath"
+            ):
+                continue
+        else:
             continue
-        if not any(name in PATH_BUILDERS for name in resolve(node.func, imports)):
-            continue
-        if all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args):
-            result.append("/".join(arg.value.strip("/\\") for arg in node.args))
+        parts = path_components(node, imports)
+        run = []
+        start = 0
+        for index, part in enumerate(parts + [None]):
+            if part is not None:
+                if not run:
+                    start = index
+                run.append(part.strip("/\\"))
+                continue
+            if run and (len(run) >= 2 or start > 0):
+                for separator in ("/", "\\"):
+                    result.append(separator + separator.join(run) + separator)
+            run = []
     return result
 
 
@@ -891,7 +1289,7 @@ def check_r7(skill, root, skill_text, scripts, sources):
                 findings.append(finding("R7", path, root, f"7b insecure URL host {host}"))
         scanned = text
         if path.suffix == ".py":
-            scanned = text + "\n" + "\n".join("/" + value for value in joined_path_strings(text))
+            scanned = text + "\n" + "\n".join(joined_path_strings(text))
         if any(value in scanned for value in sensitive):
             findings.append(finding("R7", path, root, "7c sensitive path reference"))
     return findings
@@ -907,7 +1305,11 @@ def check_r8(skill, root, skill_text, scripts, values):
             match = re.fullmatch(
                 r"Bash\((python|python3|bash) scripts/([^/\\:]+):\*\)", token
             )
-            if not match or not (skill / "scripts" / (match.group(2) if match else "")).is_file():
+            if (
+                not match
+                or is_reparse_or_link(skill / "scripts")
+                or not regular_file(skill / "scripts" / match.group(2))
+            ):
                 findings.append(finding("R8", skill / "SKILL.md", root, "invalid allowed-tools token"))
     blocked = [
         "pip install",
@@ -943,7 +1345,9 @@ def check_r8(skill, root, skill_text, scripts, values):
         bad = (
             any(value in spaced for value in blocked)
             or bool(re.search(r"[$<]\(\s*(?:curl|wget)\b", lowered))
-            or pipes_to_shell(lowered, r"sh|bash|zsh|python[0-9.]*")
+            or pipes_to_shell(
+                lowered, r"sh|bash|zsh|python[0-9.]*", markdown=path.suffix == ".md"
+            )
         )
         if bad:
             findings.append(finding("R8", path, root, "install or execution command is not allowed"))
@@ -1061,10 +1465,25 @@ def load_json(path, root, rule):
         return None, [finding(rule, path, root, f"invalid JSON: {error}")]
 
 
+ABBREVIATIONS_RE = re.compile(
+    r"\b(?:vs?|corp|inc|ltd|co|art|arts|reg|regs|no|nos|sec|secs|cir|dist|ct|cf"
+    r"|mr|mrs|ms|dr|stat|supp|fed)\.(?=\s)",
+    re.IGNORECASE,
+)
+ETC_RE = re.compile(r"\betc\.(?=\s+[a-z0-9(])")
+INITIALISM_RE = re.compile(
+    r"(?:\b[A-Za-z]\.){2,}(?=\s+(?:[a-z0-9(]"
+    r"|(?:Patent|Code|Supreme|Constitution|Court|Courts|Copyright|Trademark"
+    r"|Federal|Department|Congress|Government|Customs|Trade|Securities)\b))"
+)
+
+
 def one_sentence(value):
     if not isinstance(value, str) or not value.endswith((".", "!", "?")):
         return False
-    folded = re.sub(r"(?:\b[A-Za-z]\.){2,}(?=\s+\S)", "X", value)
+    folded = ABBREVIATIONS_RE.sub("X", value)
+    folded = ETC_RE.sub("X", folded)
+    folded = INITIALISM_RE.sub("X", folded)
     return len(re.findall(r"[.!?](?:\s|$)", folded)) == 1
 
 
@@ -1158,7 +1577,7 @@ def check_r13(root, selected=None):
         scripts = skill / "scripts"
         has_scripts = (
             scripts.is_dir()
-            and not scripts.is_symlink()
+            and not is_reparse_or_link(scripts)
             and any(regular_file(item) for item in scripts.iterdir())
         )
         if entry.get("has_scripts") is not has_scripts:
