@@ -557,13 +557,16 @@ def check_r2(root, findings, seen_decode):
     for path in root_files(root):
         if path.relative_to(root).as_posix() in excluded:
             continue
-        text = read_text(path, root, findings, seen_decode)
-        if text is None:
-            continue
-        lowered = text.casefold()
-        for word in blocked:
-            if word.casefold() in lowered:
-                result.append(finding("R2", path, root, "blocked word found"))
+        try:
+            text = read_text(path, root, findings, seen_decode)
+            if text is None:
+                continue
+            lowered = text.casefold()
+            for word in blocked:
+                if word.casefold() in lowered:
+                    result.append(finding("R2", path, root, "blocked word found"))
+        except Exception as error:
+            result.append(error_finding("R2", path, root, error))
     return result
 
 
@@ -589,21 +592,39 @@ def attribute_chain(node):
     return None
 
 
+class CannotCheck(Exception):
+    pass
+
+
+OS_ALIASES = {"posix", "nt"}
+
+
 def resolve(node, imports):
     chain = attribute_chain(node)
     if not chain:
         return []
     bases = imports.get(chain[0], {chain[0]})
-    return [".".join([base] + chain[1:]) for base in sorted(bases)]
+    result = []
+    for base in sorted(bases):
+        parts = base.split(".")
+        if parts[0] in OS_ALIASES:
+            parts[0] = "os"
+        result.append(".".join(parts + chain[1:]))
+    return result
 
 
 def build_imports(tree):
     imports = {}
 
     def add(name, target):
-        imports.setdefault(name, set()).add(target)
+        values = imports.setdefault(name, set())
+        if target in values:
+            return False
+        values.add(target)
+        return True
 
     nodes = list(ast.walk(tree))
+    assigns = []
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -616,15 +637,20 @@ def build_imports(tree):
             for alias in node.names:
                 if alias.name != "*":
                     add(alias.asname or alias.name, f"{node.module}.{alias.name}")
-    for _ in range(3):
-        for node in nodes:
-            if isinstance(node, ast.Assign) and isinstance(node.value, (ast.Name, ast.Attribute)):
-                targets = resolve(node.value, imports)
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        for value in targets:
-                            add(target.id, value)
-    return imports
+        elif isinstance(node, ast.Assign) and isinstance(node.value, (ast.Name, ast.Attribute)):
+            assigns.append(node)
+    for _ in range(64):
+        changed = False
+        for node in assigns:
+            targets = resolve(node.value, imports)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    for value in targets:
+                        if add(target.id, value):
+                            changed = True
+        if not changed:
+            return imports
+    raise CannotCheck("alias chain is too long")
 
 
 def python_secret_names(text):
@@ -632,7 +658,10 @@ def python_secret_names(text):
     tree = python_tree(text)
     if tree is None:
         return names
-    imports = build_imports(tree)
+    try:
+        imports = build_imports(tree)
+    except CannotCheck:
+        return names
     for node in ast.walk(tree):
         key = None
         if isinstance(node, ast.Call) and node.args:
@@ -646,7 +675,7 @@ def python_secret_names(text):
     return names
 
 
-def check_r4(skill, root, skill_text, scripts):
+def check_r4(skill, root, skill_text, scripts, include_skill=True):
     findings = []
     paid = [
         "api key required",
@@ -654,7 +683,8 @@ def check_r4(skill, root, skill_text, scripts):
         "requires an api key",
         "sign up for a paid",
     ]
-    for path, text in [(skill / "SKILL.md", skill_text)] + scripts:
+    skill_pair = [(skill / "SKILL.md", skill_text)] if include_skill else []
+    for path, text in skill_pair + scripts:
         lowered = text.lower()
         for phrase in paid:
             if phrase in lowered:
@@ -680,9 +710,10 @@ def check_r4(skill, root, skill_text, scripts):
     return findings
 
 
-def check_r5(skill, root, scripts):
+def check_r5(skill, root, scripts, all_scripts=None):
     findings = []
-    local_modules = {path.stem for path, _ in scripts if path.suffix == ".py"}
+    pool = scripts if all_scripts is None else all_scripts
+    local_modules = {path.stem for path, _ in pool if path.suffix == ".py"}
     for path, text in scripts:
         if path.suffix != ".py":
             continue
@@ -720,7 +751,19 @@ DANGEROUS_CALLS = (
         "marshal.loads",
         "pty.spawn",
         "asyncio.create_subprocess_shell",
+        "asyncio.create_subprocess_exec",
+        "asyncio.subprocess.create_subprocess_shell",
+        "asyncio.subprocess.create_subprocess_exec",
+        "os.startfile",
+        "os.fork",
+        "os.forkpty",
         "sys.modules",
+        "sys.meta_path",
+        "sys.path_hooks",
+        "sys.settrace",
+        "sys.setprofile",
+        "sys.addaudithook",
+        "sys.breakpointhook",
     }
     | DANGEROUS_BARE
     | {
@@ -735,6 +778,7 @@ DANGEROUS_PREFIXES = (
     "os.posix_spawn",
     "runpy.",
     "importlib.machinery.",
+    "sys._",
 )
 SENSITIVE_MODULES = {
     "os",
@@ -751,7 +795,79 @@ SENSITIVE_MODULES = {
 }
 
 
-DANGEROUS_ATTRS = {"__globals__", "__builtins__", "__subclasses__", "__import__"}
+DANGEROUS_ATTRS = {
+    "__globals__",
+    "__builtins__",
+    "__subclasses__",
+    "__import__",
+    "__class__",
+    "__mro__",
+    "__bases__",
+    "__base__",
+    "__dict__",
+    "__getattribute__",
+    "__code__",
+    "__closure__",
+    "__loader__",
+    "__spec__",
+    "__self__",
+    "__reduce__",
+    "__reduce_ex__",
+    "f_globals",
+    "f_locals",
+    "f_builtins",
+    "f_back",
+    "f_code",
+    "gi_frame",
+    "gi_code",
+    "cr_frame",
+    "cr_code",
+    "ag_frame",
+    "ag_code",
+    "tb_frame",
+    "subprocess_shell",
+    "subprocess_exec",
+    "create_subprocess_shell",
+    "create_subprocess_exec",
+}
+DANGEROUS_NAMES = {"__builtins__", "__loader__", "__spec__"}
+UNCHECKABLE_MODULES = {
+    "importlib",
+    "imp",
+    "zipimport",
+    "pkgutil",
+    "ctypes",
+    "_ctypes",
+    "marshal",
+    "pickle",
+    "_pickle",
+    "cPickle",
+    "shelve",
+    "code",
+    "codeop",
+    "runpy",
+    "pty",
+    "multiprocessing",
+    "_posixsubprocess",
+    "_winapi",
+    "inspect",
+    "gc",
+    "timeit",
+    "cProfile",
+    "profile",
+    "pdb",
+    "bdb",
+    "trace",
+    "doctest",
+    "tkinter",
+    "_tkinter",
+    "venv",
+    "ensurepip",
+}
+ESCAPE_MODULES = {"os", "subprocess", "builtins", "sys", "importlib", "pty"}
+REFLECTION_CALLS = {"getattr", "setattr", "delattr"}
+DANGEROUS = "dangerous Python operation"
+UNCHECKABLE = "Python construct cannot be checked statically"
 SUBPROCESS_ATTRS = {
     "run",
     "Popen",
@@ -779,7 +895,7 @@ def attr_name_dangerous(target, attr):
         or full.startswith(DANGEROUS_PREFIXES)
         or attr in DANGEROUS_BARE
         or attr in DANGEROUS_ATTRS
-        or attr in {"__dict__", "system", "popen", "import_module", "modules"}
+        or attr in {"system", "popen", "import_module", "modules", "startfile"}
         or attr.startswith(("posix_spawn", "spawn", "exec"))
         or (target.split(".")[0] == "subprocess" and attr in SUBPROCESS_ATTRS)
     )
@@ -829,6 +945,7 @@ def python_bindings(tree):
 
 def scope_names(scope):
     names = set()
+    declared = set()
     if isinstance(scope, FUNCTION_NODES + (ast.Lambda,)):
         arguments = scope.args
         for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs:
@@ -846,8 +963,10 @@ def scope_names(scope):
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             names.add(node.id)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
         stack.extend(ast.iter_child_nodes(node))
-    return names
+    return names - declared
 
 
 def python_dangerous(tree):
@@ -865,9 +984,7 @@ def python_dangerous(tree):
         child = node
         current = parents.get(node)
         while current is not None:
-            if isinstance(current, FUNCTION_NODES + (ast.Lambda, ast.Module)) and (
-                isinstance(current, ast.Module) or in_body(child, current)
-            ):
+            if isinstance(current, FUNCTION_NODES + (ast.Lambda,)) and in_body(child, current):
                 if current not in scope_cache:
                     scope_cache[current] = scope_names(current)
                 if node.id in scope_cache[current]:
@@ -1021,62 +1138,95 @@ def python_dangerous(tree):
                     return False
         return True
 
+    def is_call_func(node):
+        parent = parents.get(node)
+        return isinstance(parent, ast.Call) and parent.func is node
+
+    def escape_allowed(node):
+        parent = parents.get(node)
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return True
+        if isinstance(parent, ast.Call) and parent.args and parent.args[0] is node:
+            names = resolve(parent.func, imports)
+            return bool(names) and all(name in {"getattr", "hasattr"} for name in names)
+        return False
+
+    def common(node):
+        for name in resolve(node, imports):
+            if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
+                return DANGEROUS
+            bare = name.replace("builtins.", "", 1)
+            if bare in {"globals", "locals"}:
+                return UNCHECKABLE
+            if bare in REFLECTION_CALLS and not is_call_func(node):
+                return UNCHECKABLE
+            parts = name.split(".")
+            if (
+                len(parts) == 2
+                and parts[0] == "subprocess"
+                and parts[1] in SUBPROCESS_ATTRS
+                and not is_call_func(node)
+            ):
+                return UNCHECKABLE
+        return ""
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            if any(alias.name.split(".")[0] in {"ctypes", "_ctypes"} for alias in node.names):
-                return True
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            top = node.module.split(".")[0]
-            if top in {"ctypes", "_ctypes"}:
-                return True
+            if any(alias.name.split(".")[0] in UNCHECKABLE_MODULES for alias in node.names):
+                return UNCHECKABLE
+        elif isinstance(node, ast.ImportFrom):
+            top = (node.module or "").split(".")[0]
+            if node.level == 0 and top in UNCHECKABLE_MODULES:
+                return UNCHECKABLE
             if top in SENSITIVE_MODULES and any(alias.name == "*" for alias in node.names):
-                return True
+                return UNCHECKABLE
         elif isinstance(node, ast.Name):
             if not isinstance(node.ctx, ast.Load):
                 continue
-            if node.id == "__builtins__":
-                return True
+            if node.id in DANGEROUS_NAMES:
+                return UNCHECKABLE
             if node.id in DANGEROUS_BARE and locally_bound(node):
                 continue
-            for name in resolve(node, imports):
-                if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
-                    return True
+            reason = common(node)
+            if reason:
+                return reason
+            if node.id in imports and any(
+                name in ESCAPE_MODULES for name in resolve(node, imports)
+            ):
+                if not escape_allowed(node):
+                    return UNCHECKABLE
         elif isinstance(node, ast.Attribute):
             if node.attr in DANGEROUS_ATTRS:
-                return True
-            for name in resolve(node, imports):
-                if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
-                    return True
-            if node.attr == "__dict__" and any(
-                sensitive_target(name) for name in resolve(node.value, imports)
-            ):
-                return True
+                return UNCHECKABLE
+            reason = common(node)
+            if reason:
+                return reason
         elif isinstance(node, ast.Call):
             names = resolve(node.func, imports)
-            for name in names:
-                if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
-                    return True
-            if "getattr" in names or "builtins.getattr" in names:
-                if len(node.args) >= 2:
-                    targets = [
-                        name for name in resolve(node.args[0], imports) if sensitive_target(name)
-                    ]
-                    attribute = node.args[1]
-                    if targets:
-                        if not (
-                            isinstance(attribute, ast.Constant)
-                            and isinstance(attribute.value, str)
-                        ):
-                            return True
-                        if any(attr_name_dangerous(name, attribute.value) for name in targets):
-                            return True
-            if any(name in {"globals", "locals", "builtins.globals", "builtins.locals"} for name in names):
-                return True
-            if any(name in {"vars", "builtins.vars"} for name in names):
-                if not node.args or any(
-                    sensitive_target(name) for name in resolve(node.args[0], imports)
+            bares = {name.replace("builtins.", "", 1) for name in names}
+            if bares & REFLECTION_CALLS:
+                if len(node.args) < 2 or any(isinstance(a, ast.Starred) for a in node.args):
+                    return UNCHECKABLE
+                attribute = node.args[1]
+                if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
+                    return UNCHECKABLE
+                if attribute.value in DANGEROUS_ATTRS | DANGEROUS_BARE | DANGEROUS_NAMES:
+                    return DANGEROUS
+                targets = [
+                    name for name in resolve(node.args[0], imports) if sensitive_target(name)
+                ]
+                if targets and bares & {"setattr", "delattr"}:
+                    return DANGEROUS
+                if any(attr_name_dangerous(name, attribute.value) for name in targets):
+                    return DANGEROUS
+            if bares & {"vars"}:
+                if not node.args:
+                    return UNCHECKABLE
+                resolved = resolve(node.args[0], imports)
+                if any(sensitive_target(name) for name in resolved) or (
+                    isinstance(node.args[0], ast.Name) and node.args[0].id in imports
                 ):
-                    return True
+                    return DANGEROUS
             if any(name in {"operator.attrgetter", "operator.methodcaller"} for name in names):
                 if "operator.methodcaller" in names:
                     arguments = node.args[:1]
@@ -1084,31 +1234,40 @@ def python_dangerous(tree):
                     arguments = node.args
                 for argument in arguments:
                     if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
-                        return True
+                        return UNCHECKABLE
                     last = argument.value.split(".")[-1]
                     if attr_name_dangerous("operator", last):
-                        return True
+                        return DANGEROUS
             for keyword in node.keywords:
                 if keyword.arg == "shell":
                     if not shell_value_ok(keyword.value):
-                        return True
+                        return DANGEROUS
                 elif keyword.arg is None:
                     if isinstance(keyword.value, ast.Dict):
                         if not dict_ok(keyword.value):
-                            return True
+                            return DANGEROUS
                     elif any(name.startswith("subprocess.") for name in names):
                         if not opts_value_ok(keyword.value):
-                            return True
-    return not constraints_hold()
+                            return DANGEROUS
+    return "" if constraints_hold() else DANGEROUS
+
+
+def markdown_table_row(line):
+    stripped = line.strip()
+    return stripped.startswith("|") and (
+        stripped.endswith("|") or stripped.count("|") >= 2
+    )
 
 
 def pipes_to_shell(text, shells, markdown=False):
-    if markdown:
-        text = "\n".join(
-            line for line in text.splitlines() if not line.lstrip().startswith("|")
-        )
     joined = re.sub(r"\\\r?\n", " ", text)
-    joined = re.sub(r"\|[ \t]*(?:\r?\n[ \t]*)+", "| ", joined)
+    if markdown:
+        joined = "\n".join(
+            line for line in joined.splitlines() if not markdown_table_row(line)
+        )
+        joined = re.sub(r"\|[ \t]*(?:\r?\n[ \t]*)+", "| ", joined)
+    else:
+        joined = re.sub(r"\|(?:[ \t]*(?:#[^\r\n]*)?\r?\n[ \t]*)+", "| ", joined)
     pattern = re.compile(
         r"\s*(?:env\s+)?(?:/[\w./-]*/)?(?:" + shells + r")(?![\w-])"
     )
@@ -1162,8 +1321,12 @@ def check_r6(root, scripts):
         if tree is None:
             findings.append(finding("R6", path, root, "Python script does not parse"))
             continue
-        if python_dangerous(tree):
-            findings.append(finding("R6", path, root, "dangerous Python operation"))
+        try:
+            reason = python_dangerous(tree)
+        except (RecursionError, CannotCheck):
+            reason = UNCHECKABLE
+        if reason:
+            findings.append(finding("R6", path, root, reason))
     return findings
 
 
@@ -1195,39 +1358,115 @@ PATH_BUILDERS = {
 }
 
 
+def is_builder_call(node, imports):
+    return isinstance(node, ast.Call) and any(
+        name in PATH_BUILDERS for name in resolve(node.func, imports)
+    )
+
+
+def is_joinpath_call(node):
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "joinpath"
+    )
+
+
+def expanded_arguments(call):
+    children = []
+    for arg in call.args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple)):
+            children.extend(arg.value.elts)
+        else:
+            children.append(arg)
+    return children
+
+
 def path_components(node, imports):
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return [node.value]
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        return path_components(node.left, imports) + path_components(node.right, imports)
-    if isinstance(node, ast.Call):
-        if any(name in PATH_BUILDERS for name in resolve(node.func, imports)):
-            parts = []
-            for arg in node.args:
-                parts.extend(path_components(arg, imports))
-            return parts or [None]
-        if isinstance(node.func, ast.Attribute) and node.func.attr == "joinpath":
-            parts = path_components(node.func.value, imports)
-            for arg in node.args:
-                parts.extend(path_components(arg, imports))
-            return parts
-    return [None]
+    out = []
+    stack = [("node", node)]
+    while stack:
+        kind, item = stack.pop()
+        if kind == "end":
+            if len(out) == item:
+                out.append(None)
+            continue
+        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+            out.append(item.value)
+        elif isinstance(item, ast.BinOp) and isinstance(item.op, ast.Div):
+            stack.append(("node", item.right))
+            stack.append(("node", item.left))
+        elif is_builder_call(item, imports):
+            stack.append(("end", len(out)))
+            for child in reversed(expanded_arguments(item)):
+                stack.append(("node", child))
+        elif is_joinpath_call(item):
+            for child in reversed(expanded_arguments(item)):
+                stack.append(("node", child))
+            stack.append(("node", item.func.value))
+        else:
+            out.append(None)
+    return out
+
+
+def division_leaves(node):
+    leaves = []
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, ast.BinOp) and isinstance(item.op, ast.Div):
+            stack.append(item.right)
+            stack.append(item.left)
+        else:
+            leaves.append(item)
+    return leaves
 
 
 def joined_path_strings(text):
     tree = python_tree(text)
     if tree is None:
         return []
-    imports = build_imports(tree)
+    try:
+        imports = build_imports(tree)
+    except CannotCheck:
+        return []
+    uses_pathlib = any(
+        value.split(".")[0] == "pathlib" for values in imports.values() for value in values
+    )
+    parents = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def pathlike(leaf):
+        if is_builder_call(leaf, imports) or is_joinpath_call(leaf):
+            return True
+        if isinstance(leaf, ast.Call) and any(
+            name.startswith("pathlib.") for name in resolve(leaf.func, imports)
+        ):
+            return True
+        return uses_pathlib and not isinstance(leaf, ast.Constant)
+
+    def inner(node):
+        parent = parents.get(node)
+        if isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Div):
+            return True
+        if isinstance(parent, ast.Call) and node in parent.args:
+            if is_builder_call(parent, imports) or is_joinpath_call(parent):
+                return True
+        return (
+            isinstance(parent, ast.Attribute)
+            and parent.attr == "joinpath"
+            and parent.value is node
+        )
+
     result = []
     for node in ast.walk(tree):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            pass
+            if inner(node) or not any(pathlike(leaf) for leaf in division_leaves(node)):
+                continue
         elif isinstance(node, ast.Call) and node.args:
-            is_builder = any(name in PATH_BUILDERS for name in resolve(node.func, imports))
-            if not is_builder and not (
-                isinstance(node.func, ast.Attribute) and node.func.attr == "joinpath"
-            ):
+            if not (is_builder_call(node, imports) or is_joinpath_call(node)) or inner(node):
                 continue
         else:
             continue
@@ -1247,7 +1486,7 @@ def joined_path_strings(text):
     return result
 
 
-def check_r7(skill, root, skill_text, scripts, sources):
+def check_r7(skill, root, skill_text, scripts, sources, include_skill=True):
     findings = []
     sensitive = [
         ".ssh",
@@ -1276,7 +1515,8 @@ def check_r7(skill, root, skill_text, scripts, sources):
         "security find-generic-password",
         "cmdkey",
     ]
-    for path, text in [(skill / "SKILL.md", skill_text)] + scripts:
+    skill_pair = [(skill / "SKILL.md", skill_text)] if include_skill else []
+    for path, text in skill_pair + scripts:
         for url in find_urls(text):
             parsed = split_url(url)
             host = url_host(url)
@@ -1289,16 +1529,21 @@ def check_r7(skill, root, skill_text, scripts, sources):
                 findings.append(finding("R7", path, root, f"7b insecure URL host {host}"))
         scanned = text
         if path.suffix == ".py":
-            scanned = text + "\n" + "\n".join(joined_path_strings(text))
+            try:
+                scanned = text + "\n" + "\n".join(joined_path_strings(text))
+            except RecursionError:
+                findings.append(
+                    finding("R7", path, root, "path expressions cannot be checked statically")
+                )
         if any(value in scanned for value in sensitive):
             findings.append(finding("R7", path, root, "7c sensitive path reference"))
     return findings
 
 
-def check_r8(skill, root, skill_text, scripts, values):
+def check_r8(skill, root, skill_text, scripts, values, include_skill=True):
     findings = []
     allowed_tools = values.get("allowed-tools")
-    if allowed_tools is not None:
+    if include_skill and allowed_tools is not None:
         for token in [part.strip() for part in allowed_tools.split(",")]:
             if token in {"Read", "Grep", "Glob"}:
                 continue
@@ -1339,7 +1584,8 @@ def check_r8(skill, root, skill_text, scripts, values):
         "$(curl",
         "$(wget",
     ]
-    for path, text in [(skill / "SKILL.md", skill_text)] + scripts:
+    skill_pair = [(skill / "SKILL.md", skill_text)] if include_skill else []
+    for path, text in skill_pair + scripts:
         lowered = text.lower()
         spaced = re.sub(r"[ \t]+", " ", lowered)
         bad = (
@@ -1474,7 +1720,9 @@ ETC_RE = re.compile(r"\betc\.(?=\s+[a-z0-9(])")
 INITIALISM_RE = re.compile(
     r"(?:\b[A-Za-z]\.){2,}(?=\s+(?:[a-z0-9(]"
     r"|(?:Patent|Code|Supreme|Constitution|Court|Courts|Copyright|Trademark"
-    r"|Federal|Department|Congress|Government|Customs|Trade|Securities)\b))"
+    r"|Federal|Department|Congress|Government|Customs|Trade|Securities"
+    r"|District|Circuit|Bankruptcy|Appellate|Claims|Tax|House|Senate|States|Law|Laws"
+    r"|Treaty|Office|Agency|Bureau|Commission|Board)\b))"
 )
 
 
@@ -1643,12 +1891,15 @@ def check_r15(root, findings, seen_decode):
     for path in root_files(root):
         if path.relative_to(root).as_posix() in excluded:
             continue
-        text = read_text(path, root, findings, seen_decode)
-        if text is None:
-            continue
-        for domain in email_domains(text):
-            if domain not in {"example.com", "example.org", "example.net"} and not domain.endswith(".example"):
-                result.append(finding("R15", path, root, "e-mail address is not allowed"))
+        try:
+            text = read_text(path, root, findings, seen_decode)
+            if text is None:
+                continue
+            for domain in email_domains(text):
+                if domain not in {"example.com", "example.org", "example.net"} and not domain.endswith(".example"):
+                    result.append(finding("R15", path, root, "e-mail address is not allowed"))
+        except Exception as error:
+            result.append(error_finding("R15", path, root, error))
     return result
 
 
@@ -1668,6 +1919,24 @@ def check_r16(root):
     return findings
 
 
+def error_finding(rule, path, root, error):
+    return finding(rule, path, root, f"checker error: {type(error).__name__}")
+
+
+def guarded(rule, path, root, function):
+    try:
+        return list(function())
+    except Exception as error:
+        return [error_finding(rule, path, root, error)]
+
+
+def per_file(rule, skill, root, scripts, function):
+    result = guarded(rule, skill / "SKILL.md", root, lambda: function(True, []))
+    for pair in scripts:
+        result.extend(guarded(rule, pair[0], root, lambda pair=pair: function(False, [pair])))
+    return result
+
+
 def check_skill(skill, root, global_findings, seen_decode):
     path = skill / "SKILL.md"
     if not path.is_file():
@@ -1675,47 +1944,69 @@ def check_skill(skill, root, global_findings, seen_decode):
         global_findings.append(finding("R3", path, root, "required file is missing"))
     else:
         skill_text = read_text(path, root, global_findings, seen_decode) or ""
-        r1, values, body = check_r1(skill, root, skill_text)
+        try:
+            r1, values, body = check_r1(skill, root, skill_text)
+        except Exception as error:
+            r1, values, body = [error_finding("R1", path, root, error)], {}, ""
         global_findings.extend(r1)
     scripts = []
     for script in script_paths(skill):
         text = read_text(script, root, global_findings, seen_decode)
         if text is not None:
             scripts.append((script, text))
-    sources = parse_sources(skill, root, global_findings, seen_decode)
-    network = check_r3(
-        skill,
-        root,
-        values,
-        skill_text,
-        scripts,
-        sources,
-        global_findings,
-        seen_decode,
+    try:
+        sources = parse_sources(skill, root, global_findings, seen_decode)
+    except Exception as error:
+        sources = {"hosts": set(), "service_hosts": set(), "rows": []}
+        global_findings.append(error_finding("R3", skill / "SOURCES.md", root, error))
+    network = False
+    try:
+        network = check_r3(
+            skill, root, values, skill_text, scripts, sources, global_findings, seen_decode
+        )
+    except Exception as error:
+        global_findings.append(error_finding("R3", skill, root, error))
+    for rule, function in (
+        ("R4", lambda inc, sub: check_r4(skill, root, skill_text, sub, inc)),
+        ("R5", lambda inc, sub: check_r5(skill, root, sub, scripts) if sub else []),
+        ("R6", lambda inc, sub: check_r6(root, sub) if sub else []),
+        ("R7", lambda inc, sub: check_r7(skill, root, skill_text, sub, sources, inc)),
+        ("R8", lambda inc, sub: check_r8(skill, root, skill_text, sub, values, inc)),
+    ):
+        global_findings.extend(per_file(rule, skill, root, scripts, function))
+    global_findings.extend(
+        guarded("R9", path, root, lambda: check_r9(skill, root, skill_text, network, sources))
     )
-    global_findings.extend(check_r4(skill, root, skill_text, scripts))
-    global_findings.extend(check_r5(skill, root, scripts))
-    global_findings.extend(check_r6(root, scripts))
-    global_findings.extend(check_r7(skill, root, skill_text, scripts, sources))
-    global_findings.extend(check_r8(skill, root, skill_text, scripts, values))
-    global_findings.extend(check_r9(skill, root, skill_text, network, sources))
-    global_findings.extend(check_r10_r11_r12(skill, root, body, values, sources))
+    global_findings.extend(
+        guarded(
+            "R12", path, root, lambda: check_r10_r11_r12(skill, root, body, values, sources)
+        )
+    )
 
 
 def run_checks(root, selected=None):
     findings = []
     seen_decode = set()
-    findings.extend(check_symlinks(root))
-    findings.extend(check_r2(root, findings, seen_decode))
-    folders = skill_directories(root)
+    findings.extend(guarded("R3", root, root, lambda: check_symlinks(root)))
+    findings.extend(guarded("R2", root, root, lambda: check_r2(root, findings, seen_decode)))
+    try:
+        folders = skill_directories(root)
+    except Exception as error:
+        folders = []
+        findings.append(error_finding("R3", root, root, error))
     if selected is not None:
         folders = [folder for folder in folders if folder.name == selected]
     for skill in folders:
-        check_skill(skill, root, findings, seen_decode)
-    findings.extend(check_r13(root, selected))
-    findings.extend(check_r14(root))
-    findings.extend(check_r15(root, findings, seen_decode))
-    findings.extend(check_r16(root))
+        try:
+            check_skill(skill, root, findings, seen_decode)
+        except Exception as error:
+            findings.append(error_finding("R3", skill, root, error))
+    findings.extend(
+        guarded("R13", root / "catalog.json", root, lambda: check_r13(root, selected))
+    )
+    findings.extend(guarded("R14", root, root, lambda: check_r14(root)))
+    findings.extend(guarded("R15", root, root, lambda: check_r15(root, findings, seen_decode)))
+    findings.extend(guarded("R16", root, root, lambda: check_r16(root)))
     return findings
 
 
