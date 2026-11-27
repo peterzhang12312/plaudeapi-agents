@@ -32,11 +32,11 @@ If the description is too thin to tell the overall shape, the parts and the surf
 
 ## Steps
 
-1. Describe the product's appearance in neutral terms. Cover the overall shape, the proportions, any surface pattern or finish, and each distinctive part. Mark which features are purely functional and which are visual choices. Write what can be seen, not what the product is called in marketing.
+1. Describe the product's appearance in neutral terms. Cover the overall shape, the proportions, any surface pattern or finish, and each distinctive part. Mark which features are purely functional and which are visual choices. Write what can be seen, not what the product is called in marketing. If the user gives no proportions or sizes, do not ask for them: describe what is given, and list "proportions not given" under what would sharpen the search (in Limits and next steps).
 
 2. Propose the Locarno class and subclass to check.
    - The Locarno Classification is the international classification used when registering industrial designs. It was set up by the Locarno Agreement of 1968.
-   - Name the class and subclass you think fit, and say plainly that it is a candidate only. Tell the person to confirm it in the official class list. The WIPO Locarno page (https://www.wipo.int/en/web/classification-locarno) links to the class publication through its "Access the Locarno Classification Publication" link.
+   - Name the class and subclass you think fit. Say plainly that they come from your own reading of the product, are a candidate only, and must be confirmed by the person in the official class list before searching. The WIPO Locarno page (https://www.wipo.int/en/web/classification-locarno) links to the class publication through its "Access the Locarno Classification Publication" link.
    - That page lists LOC 15 as the edition in force, in force from 1 January 2025. It also says an advance publication of the 16th Edition was posted on 26 February 2026 and gives no entry-into-force date for it. Tell the person to check which edition applies on the day they search.
    - If the product could fall in more than one class, list each candidate and why.
 
@@ -45,7 +45,7 @@ If the description is too thin to tell the overall shape, the parts and the surf
    - The indication of product as a design office would word it: a short, neutral noun phrase naming the article, for example the article's type and its use. Offer two or three variants.
    - Terms for the visible features from step 1 (shape words, part names), used only to narrow a search that is too broad.
 
-4. List the databases to search, each with what it covers as stated in the sections below. Match them to the countries or regions the person named. For each database, say that the person runs the search. For image search, say only: "If the database's own search page offers an image search, upload your photo there yourself". Do not say that any named database has an image search.
+4. List the databases to search. For each, give what it covers only as the sections below state it. Where the sections below give no coverage or search-method fact for a database (for example the EUIPO service), write only "search it yourself on the office's own search page" and no method. Do not invent a way to search where none is given. Match databases to the person's regions only by coverage the sections below state; otherwise list the office of each region the person named and the international database. For each database, say that the person runs the search. For image search, say only: "If the database's own search page offers an image search, upload your photo there yourself". Do not say that any named database has an image search.
 
 5. Give the person the results table to fill in (see Output). Tell them to record every database searched and every close result, including the searches that found nothing.
 
@@ -127,7 +127,7 @@ Product names and synonyms, the indication of product as an office would word it
 
 ### Databases to search
 
-At least two official databases, chosen to match the countries or regions named. For each: its name, what it covers (from the facts above), a suggested way to search it using the class and terms, and the sentence about image search from step 4. Add one line saying why the person runs the searches.
+At least two official databases, chosen to match the countries or regions named. For each: its name, what it covers (only as the facts above state it), and the sentence about image search from step 4. Where the facts above give a search field or method (for example the WIPO Design Class field), you may mention it; where they give none, write only "search it yourself on the office's own search page". Add one line saying why the person runs the searches.
 
 ### Results table
 
@@ -155,6 +155,7 @@ State all of the following:
   - US design patent (35 U.S.C. 173): 15 years from grant. The MPEP gives 15 years from grant if filed on or after 13 May 2015 and 14 years if filed before.
   - UK registered design term: not read, so do not state it.
 - A design attorney, not this skill, decides infringement and validity. Say plainly that this plan does not say whether a design is free to use, infringing or registrable.
+- What would sharpen the search: anything the user did not give, such as "proportions not given".
 - Next steps: run the searches, fill in the table, bring the closest results to a design attorney, and re-run the search close to the date of any decision.
 
 ## Limits
