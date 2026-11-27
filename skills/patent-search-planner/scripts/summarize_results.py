@@ -13,7 +13,7 @@ import re
 import sys
 from collections import Counter
 
-YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?:\d{4})?(?!\d)")
 SYMBOL_RE = re.compile(r"([A-HY]\d{2}[A-Z])\s*(\d+\s*/\s*\d+)", re.IGNORECASE)
 
 
@@ -104,6 +104,8 @@ def summarise(path, encoding, args):
                     match = YEAR_RE.search(value)
                     if match:
                         years[match.group(1)] += 1
+                    else:
+                        missing["date"] += 1
                 else:
                     missing["date"] += 1
             if class_i is not None:

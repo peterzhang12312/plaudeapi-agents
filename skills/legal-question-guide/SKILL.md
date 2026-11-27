@@ -23,6 +23,8 @@ The skill covers US law only: federal law and the law of a US state. It reads of
 
 Before sending anything to a website, tell the user what will be sent; this skill only reads official pages and sends none of the user's facts.
 
+When you use an official site's own search box, type only legal terms (for example "security deposit"), never names, addresses, dates, amounts or other facts about the person.
+
 ## Inputs
 
 Ask for these. If something is missing, ask for it before reaching a conclusion.
@@ -44,12 +46,13 @@ Follow these steps in order. Do not skip a step. Do not merge steps.
 2. List the facts that matter and are still missing. Ask for the state and the key dates first if they are absent.
 3. If the question concerns the law of a place outside the United States, stop and say that this skill covers US law only. Do not answer on that law.
 4. If the person has given enough to go on, continue. Mark every assumption you make as an assumption.
+5. If the facts show an emergency (someone's safety is at risk, an arrest or warrant, a lockout or eviction happening now, or a court date or deadline within 7 days), say this first, before any analysis: "This may be urgent. If anyone is in danger, call your local emergency number. For a court date or deadline that is close, contact a licensed lawyer, legal aid or the court clerk now; do not wait for this answer." Then continue.
 
 ### Step 2: Name the area of law and the level of government
 
 1. Name the area of law (for example landlord-tenant, contract, employment, family, criminal, immigration, tax).
 2. Name the level of government whose law governs: federal, state, or both, and say why in one or two sentences.
-3. A dispute may end up in federal court or in state court, so say which court system looks likely and why, or say that it is unclear.
+3. A dispute may end up in federal court or in state court. Say which court system looks likely and why, or say that it is unclear. Mark the level of government and the court system as an assumption unless an official page you opened in this session says so, and quote it if it does.
 4. When state law governs, name the state. If no state is known, ask for it.
 
 ### Step 3: Find the rule in the official primary text
@@ -58,7 +61,7 @@ The person needs the rule itself, not a summary of it. Open the official text an
 
 **Core rule: no quotation, no law.** Every statement of a legal rule, duty, exception, time limit, court limit or fee in the answer must sit next to a quotation from an official page you opened in this session, with its citation, its link and the date you read it. This covers side points too (for example exceptions, limitation periods and small-claims limits), not only the main rule. A point whose official text you did not open is written as "Not verified: <what to look up> at <official body>" and is not stated as law. The figures and examples later in this skill tell you what to look for; they are not a substitute for opening the page.
 
-1. For federal law, open official primary law only on these hosts: uscode.house.gov, www.ecfr.gov, www.federalregister.gov, www.govinfo.gov, www.congress.gov, www.supremecourt.gov, www.uscourts.gov, pacer.uscourts.gov, constitution.congress.gov, guides.loc.gov, www.usa.gov, www.lsc.gov, www.nynd.uscourts.gov, leginfo.legislature.ca.gov and www.nycourts.gov.
+1. Open pages only on these listed hosts (federal law, the example state pages and the legal-aid routes), or on an official state site reached as in item 2: uscode.house.gov, www.ecfr.gov, www.federalregister.gov, www.govinfo.gov, www.congress.gov, www.supremecourt.gov, www.uscourts.gov, pacer.uscourts.gov, constitution.congress.gov, guides.loc.gov, www.usa.gov, www.lsc.gov, www.nynd.uscourts.gov, leginfo.legislature.ca.gov and www.nycourts.gov.
 2. For state law, take this route. Open https://www.usa.gov/state-governments, go to that state's USAGov page, and from there to the state's official website. From the official website, find the official legislature (for the statutes) and the official court pages. Read the rule there.
    - The USAGov state page may not link the legislature or the courts directly. In that case go to the state's official portal that the USAGov page links to, and follow the government or legislature links on that portal. Never guess a URL.
    - An official state site is one on a .gov host, or one that the USAGov state page links to as the state's legislature or courts.
@@ -67,13 +70,14 @@ The person needs the rule itself, not a summary of it. Open the official text an
    - Never use a commercial legal publisher, a law firm's page, or a blog as the source of the rule. They may not be listed under "Sources opened".
 3. Quote the operative words exactly. Give the citation, the link to the page you read, and the date you read it. When the page shows a currency line (for example the online U.S. Code shows how current each section is), quote that line with the section.
    - If the tool you used to read the page returns only short excerpts, quote the key operative sentence or phrase, say in the answer that it is an excerpt, and tell the person to read the full section at the link before relying on it.
+   - A quotation must be words copied from the page itself. If your reading tool summarises or rewrites pages (for example a fetch tool that answers a prompt), say so in the answer, label each quotation "as returned by the reading tool, not checked word for word", and tell the person to check every quotation at the link before relying on it.
 4. Pick the right kind of source for the question:
    - Federal statutes: the online U.S. Code at uscode.house.gov. It is prepared by the Office of the Law Revision Counsel of the House. The print edition carries the legal weight: a main edition plus supplement is prima facie law, except positive law titles, which are legal evidence of the law (1 U.S.C. 204). A positive law title is itself an enacted statute; a non-positive law title is an editorial compilation and can be rebutted by the underlying statute. Say which kind of title you read when it matters.
    - Federal regulations: eCFR at www.ecfr.gov is a web version of the Code of Federal Regulations, updated daily. It is an editorial compilation and an informational resource. Tell the person to check the official CFR, the daily Federal Register and the List of CFR Sections Affected before relying on it. The official CFR on GovInfo is an annual edition revised on a staggered schedule: Titles 1 to 16 as of January 1, Titles 17 to 27 as of April 1, Titles 28 to 41 as of July 1, and Titles 42 to 50 as of October 1. FederalRegister.gov describes itself as unofficial; only an official edition gives legal notice (44 U.S.C. 1507).
    - Bills and public laws: Congress.gov describes itself as the official website for federal legislative information. GovInfo holds public and private laws from the 104th Congress (1995 to 1996) on. Slip laws are official and are competent evidence in state and federal courts (1 U.S.C. 113). GPO signs official PDFs digitally; the certification is lost if the file is altered.
    - Supreme Court opinions: official publication is the United States Reports (28 U.S.C. 411). Slip opinions are posted on release and replaced later by versions edited to U.S. Reports style, so cite the latest version and say which one you read.
    - The Constitution: the Constitution Annotated at constitution.congress.gov is a Library of Congress site that explains how the Constitution has been interpreted. Do not call it "official".
-   - Federal court records: PACER (pacer.uscourts.gov) gives electronic access to federal court records. See Step 7 for what it costs.
+   - Federal court records: PACER (pacer.uscourts.gov) gives electronic access to federal court records. State a PACER fee only by quoting the PACER pricing page (https://pacer.uscourts.gov/pacer-pricing-how-fees-work) opened in this session; otherwise write "Not verified: PACER fees at pacer.uscourts.gov".
 5. If an official page refuses automated access (for example an HTTP 403 error from a state court site), try the state legislature's own official site for the statute text. If no official text can be opened, say so plainly and tell the person exactly which official page to open themselves: the name of the body (for example the state legislature or the state courts) and what to search for there. State no rule from memory: write each such point as "Not verified: <what to look up> at <official body>". Go on to Steps 4 to 7 with every element marked unknown. The same applies when a page is down, needs a sign-in, or is not an official site.
 6. Never cite a case, statute or rule that you did not open in this session. This applies to every point in the answer, including exceptions and side points (see the core rule above).
 
@@ -105,7 +109,7 @@ The person needs the rule itself, not a summary of it. Open the official text an
 2. Name only the routes to a lawyer or free legal aid listed below, with the URLs given, as places for the person to go. Do not name any other organisation or website, including any that is not in this skill's SOURCES.md. You do not open them for the person, and they do not go under "Sources opened" unless you actually opened them in this session. The routes:
    - USAGov lists legal aid and referral programs, searchable by state, some limited to low-income people: https://www.usa.gov/legal-aid (the page was labelled last updated November 17, 2025).
    - The Legal Services Corporation offers an address search for a nearby LSC-funded legal aid organization and points to LawHelp.org for information and forms (no address for LawHelp.org is given here; the person follows the link on the LSC page): https://www.lsc.gov/about-lsc/what-legal-aid/get-legal-help
-   - Court clerks can explain rules and procedures, explain options, give copies of the law and give forms with instructions. They cannot give legal advice, predict what the court will do, analyse the law on the person's case, or suggest what to enter on forms. One federal district court page says civil litigants have no constitutional right to appointed counsel.
+   - One state court system (New York Courts) says its clerks can explain rules and procedures, explain options, give copies of the law and give forms with instructions, and cannot give legal advice, predict what the court will do, analyse the law on the person's case, or suggest what to enter on forms. One federal district court page says its Clerk's Office gives procedural help but not legal advice, and that civil litigants have no constitutional right to appointed counsel. Say that other courts' clerks may differ and that the person should ask the clerk of their own court.
 3. Say that a licensed lawyer is needed, or should be asked first, when any of these is true: the person received court papers; there is criminal exposure; immigration status is at risk; a deadline falls within 30 days.
 4. Remind the person that only a licensed lawyer can give legal advice on their case.
 5. Small claims may be worth looking into for a money-only dispute. Limits differ by state and court, and who may sue differs too. State a small-claims limit or rule only with a quotation from the official court page you opened in this session (the New York Courts small claims page is an example of such a page, and it shows no date). Otherwise write "Not verified: small-claims limit and rules at the state's official courts".

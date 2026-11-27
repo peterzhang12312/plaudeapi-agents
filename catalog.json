@@ -5,7 +5,7 @@
     {
       "slug": "legal-question-guide",
       "name": "Legal question guide",
-      "summary": "Works through a United States legal question on your facts, quoting the official primary text it opens and marking what it could not verify.",
+      "summary": "Helps your AI agent research a United States legal question using your facts, quoting official primary texts it opens and marking points it cannot verify.",
       "category": "general",
       "jurisdiction": "US",
       "added": "2026-11-27",
@@ -33,7 +33,7 @@
     {
       "slug": "design-search-planner",
       "name": "Design search planner",
-      "summary": "Plans a search for earlier registered designs that look like your product: class to check, search terms, databases, and a comparison table.",
+      "summary": "Plans a search for earlier registered designs and design patents that look like your product: class to check, search terms, databases, comparison table.",
       "category": "ip",
       "jurisdiction": "multi",
       "added": "2026-11-27",

@@ -1,12 +1,12 @@
-# plaudeapi-agents
+# Legal agent skills (plaudeapi-agents)
 
-Free, open-source legal agent skills. Each skill is a folder with a `SKILL.md` that an AI agent can load. New skills are added in weekly batches.
+Free open-source instruction folders (`SKILL.md` files) that you load into your own AI agent for legal and intellectual property research. New skills are added in weekly batches.
 
 Published by Peter Zhang personally. Free and open source under the MIT licence. Not a service of any law firm.
 
 ## Skills
 
-The list of skills is in `catalog.json` and on https://plaudeapi.com/agents/ .
+The full list of skills is in `catalog.json` and at https://plaudeapi.com/agents/.
 
 ## Install
 
@@ -33,11 +33,11 @@ cp -r plaudeapi-agents/skills/<slug> <your agent's skills folder>/
 
 ## What a skill may and may not do
 
-- No paid service or account is needed to use a skill.
+- The skill files themselves are free and require no separate account or paid legal database, though you must provide your own compatible AI agent (which may require an account or subscription with your AI provider).
 - Scripts use only the Python standard library or plain shell.
-- A skill contacts the internet only at hosts listed in its `SOURCES.md`.
-- A skill never reads passwords, keys, browser data or other credentials.
-- A skill tells you before it sends your content to any outside service.
+- A skill contacts the internet only at hosts listed in its `SOURCES.md`, or, where its `SKILL.md` says so, official government sites reached by following links from those hosts. It only reads those pages.
+- A skill does not read passwords, keys, browser data, or other credentials.
+- A skill does not send your content to outside websites without asking first. Your prompts are still processed by your chosen AI agent and its model provider.
 
 ## About these skills
 
