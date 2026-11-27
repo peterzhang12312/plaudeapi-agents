@@ -1,0 +1,16 @@
+{
+  "name": "plaudeapi-agents",
+  "owner": { "name": "Peter Zhang", "url": "https://plaudeapi.com/" },
+  "metadata": { "description": "Free, open-source legal agent skills." },
+  "plugins": [
+    {
+      "name": "plaudeapi-agents",
+      "source": "./",
+      "description": "Free, open-source legal agent skills.",
+      "version": "0.0.0",
+      "license": "MIT",
+      "homepage": "https://plaudeapi.com/agents/",
+      "keywords": ["skills", "agents", "legal", "law"]
+    }
+  ]
+}
