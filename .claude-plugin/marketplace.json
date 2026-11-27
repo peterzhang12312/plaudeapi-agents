@@ -7,7 +7,7 @@
       "name": "plaudeapi-agents",
       "source": "./",
       "description": "Free, open-source legal agent skills.",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "license": "MIT",
       "homepage": "https://plaudeapi.com/agents/",
       "keywords": ["skills", "agents", "legal", "law"]

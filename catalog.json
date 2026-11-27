@@ -1,5 +1,48 @@
 {
   "schema": 1,
   "updated": "2026-11-27",
-  "skills": []
+  "skills": [
+    {
+      "slug": "legal-question-guide",
+      "name": "Legal question guide",
+      "summary": "Works through a United States legal question on your facts, quoting the official primary text it opens and marking what it could not verify.",
+      "category": "general",
+      "jurisdiction": "US",
+      "added": "2026-11-27",
+      "week": "2026-W48",
+      "version": "1.0.0",
+      "has_scripts": false,
+      "advice_class": "legal",
+      "published": true,
+      "repo_path": "skills/legal-question-guide"
+    },
+    {
+      "slug": "patent-search-planner",
+      "name": "Patent search planner",
+      "summary": "Plans a patent prior-art search you run in official databases, with search terms, a search log, and counts from your exported results.",
+      "category": "ip",
+      "jurisdiction": "multi",
+      "added": "2026-11-27",
+      "week": "2026-W48",
+      "version": "1.0.0",
+      "has_scripts": true,
+      "advice_class": "legal",
+      "published": true,
+      "repo_path": "skills/patent-search-planner"
+    },
+    {
+      "slug": "design-search-planner",
+      "name": "Design search planner",
+      "summary": "Plans a search for earlier registered designs that look like your product: class to check, search terms, databases, and a comparison table.",
+      "category": "ip",
+      "jurisdiction": "multi",
+      "added": "2026-11-27",
+      "week": "2026-W48",
+      "version": "1.0.0",
+      "has_scripts": false,
+      "advice_class": "legal",
+      "published": true,
+      "repo_path": "skills/design-search-planner"
+    }
+  ]
 }
