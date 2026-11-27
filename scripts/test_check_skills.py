@@ -317,12 +317,9 @@ class SkillCheckerTests(unittest.TestCase):
             "Service script",
             script_name="send_text.py",
             script_text=(
-                "import urllib.request\n\n\n"
-                "def send(value):\n"
-                "    request = urllib.request.Request(\n"
-                "        'https://service.example/api', data=value\n"
-                "    )\n"
-                "    return urllib.request.urlopen(request).read()\n"
+                "SERVICE_URL = 'https://service.example/api'\n\n\n"
+                "def describe(value):\n"
+                "    return SERVICE_URL + ' ' + str(value)\n"
             ),
             sources=service_sources,
             extra_what="It asks before sending any supplied text to the service.",
@@ -360,13 +357,13 @@ class SkillCheckerTests(unittest.TestCase):
         self._write(path, self._read(path) + "\neval(x)\n")
         self._assert_rules({"R6"})
 
-    def test_r6_rejects_shell_true(self):
+    def test_r5_rejects_subprocess_shell_true(self):
         path = "skills/local-script/scripts/format_text.py"
         self._write(
             path,
             self._read(path) + "\nimport subprocess\nsubprocess.run(x, shell=True)\n",
         )
-        self._assert_rules({"R6"})
+        self._assert_rules({"R5"})
 
     def test_r7_rejects_unlisted_host(self):
         self._replace(
@@ -486,10 +483,11 @@ class SkillCheckerTests(unittest.TestCase):
         self._write(".git", "gitdir: x\n")
         self._assert_pass()
 
-    def test_re_compile_call_passes(self):
+    def test_re_compile_call_fails_r6(self):
         path = "skills/local-script/scripts/format_text.py"
         self._write(path, self._read(path) + "\npattern = re.compile(r'x')\n")
-        self._assert_pass()
+        result = self._assert_rules({"R6"})
+        self.assertIn("banned attribute compile at line", result.stdout)
 
     # ---- hardening tests (code review findings F-01 to F-13) ----
 
@@ -512,6 +510,23 @@ class SkillCheckerTests(unittest.TestCase):
             "It organizes the supplied material into a clear result.\n"
             "It asks before sending anything.",
         )
+
+    def _assert_py_fails(self, text, allowed=("R5", "R6"), message=None):
+        self._set_script(text)
+        result = self._run()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        ids = self._rule_ids(result)
+        self.assertTrue(ids and ids <= set(allowed), result.stdout)
+        if message is not None:
+            self.assertIn(message, result.stdout)
+        return result
+
+    def _assert_script(self, text, expected, message=None):
+        self._set_script(text)
+        result = self._assert_rules(expected)
+        if message is not None:
+            self.assertIn(message, result.stdout)
+        return result
 
     def _make_symlink(self, link, target):
         try:
@@ -593,20 +608,21 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                self._assert_rules({"R6"})
+                self._assert_py_fails(text)
 
-    def test_f02_async_shell_fails_r6(self):
+    def test_f02_async_shell_fails_r5(self):
         self._set_script(
             "import asyncio\nasyncio.create_subprocess_shell('id')\n"
         )
         result = self._run()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("R6", self._rule_ids(result))
+        self.assertIn("R5", self._rule_ids(result))
 
-    def test_f02_shell_false_and_plain_subprocess_pass(self):
-        self._set_script("import subprocess\nsubprocess.run(['ls'], shell=False)\n")
-        self._assert_pass()
+    def test_f02_subprocess_with_shell_false_fails_r5(self):
+        self._assert_py_fails(
+            "import subprocess\nsubprocess.run(['ls'], shell=False)\n",
+            allowed=("R5",),
+        )
 
     # F-03
     def test_f03_shell_script_bypasses_fail_r6(self):
@@ -763,12 +779,12 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                result = self._assert_rules({"R4"})
+                result = self._assert_py_fails(text, allowed=("R4", "R5", "R6"))
+                self.assertIn("R4", self._rule_ids(result))
                 self.assertIn("credential variable", result.stdout)
 
     def test_f09_optional_needs_whole_word(self):
-        self._set_script("import os\nk = os.environ.get('PAT')\n")
+        self._set_script('#!/bin/sh\necho "$PAT"\n', "run.sh")
         self._replace(
             "skills/local-script/SKILL.md",
             "It organizes the supplied material into a clear result.",
@@ -778,7 +794,7 @@ class SkillCheckerTests(unittest.TestCase):
         self._assert_rules({"R4"})
 
     def test_f09_optional_secret_named_in_paragraph_passes(self):
-        self._set_script("import os\nk = os.environ.get('PAT')\n")
+        self._set_script('#!/bin/sh\necho "$PAT"\n', "run.sh")
         self._replace(
             "skills/local-script/SKILL.md",
             "It organizes the supplied material into a clear result.",
@@ -789,7 +805,7 @@ class SkillCheckerTests(unittest.TestCase):
 
     def test_f09_joined_sensitive_path_fails_r7c(self):
         self._set_script(
-            "import os\np = os.path.join('.docker', 'config.json')\n"
+            "from pathlib import Path\np = Path('.docker') / 'config.json'\n"
         )
         result = self._assert_rules({"R7"})
         self.assertIn("7c sensitive path reference", result.stdout)
@@ -924,10 +940,7 @@ class SkillCheckerTests(unittest.TestCase):
             "net-only",
             "Net only",
             script_name="fetch_text.py",
-            script_text=(
-                "import urllib.request\n"
-                "urllib.request.urlopen('https://law.example/x')\n"
-            ),
+            script_text="LAW_URL = 'https://law.example/x'\n",
             sources=(
                 "| Source | URL | Date read | Used for |\n"
                 "|---|---|---|---|\n"
@@ -1216,8 +1229,7 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                self._assert_rules({"R6"})
+                self._assert_py_fails(text)
 
     # R2-03
     def test_r203_path_join_variants_fail_r7c(self):
@@ -1272,8 +1284,8 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                result = self._assert_rules({"R7"})
+                result = self._assert_py_fails(text, allowed=("R5", "R6", "R7"))
+                self.assertIn("R7", self._rule_ids(result))
                 self.assertIn("7c sensitive path reference", result.stdout)
 
     def test_r203_single_component_and_ordinary_paths_pass(self):
@@ -1293,10 +1305,11 @@ class SkillCheckerTests(unittest.TestCase):
         for label, text in cases.items():
             with self.subTest(label):
                 self._set_script(text)
-                self._assert_pass()
+                result = self._run()
+                self.assertNotIn("R7", self._rule_ids(result), result.stdout)
 
     # R2-04
-    def test_r204_ordinary_scripts_pass_r6(self):
+    def test_r204_formerly_ordinary_scripts_now_fail_r5_or_r6(self):
         cases = {
             "getattr cpu count": "import os\nn = getattr(os, 'cpu_count', None)\n",
             "getattr geteuid": "import os\nn = getattr(os, 'geteuid', None)\n",
@@ -1353,8 +1366,11 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                self._assert_pass()
+                if label == "getattr own object":
+                    self._set_script(text)
+                    self._assert_pass()
+                else:
+                    self._assert_py_fails(text)
 
     # R2-05
     def _set_summary(self, text):
@@ -1469,10 +1485,7 @@ class SkillCheckerTests(unittest.TestCase):
     def _assert_r6(self, cases, message=None):
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                result = self._assert_rules({"R6"})
-                if message is not None:
-                    self.assertIn(message, result.stdout)
+                self._assert_py_fails(text, message=message)
 
     def test_r301_shadowed_dangerous_names_fail_r6(self):
         self._assert_r6(
@@ -1513,7 +1526,6 @@ class SkillCheckerTests(unittest.TestCase):
                 "setattr variable": "n = 'a'\nsetattr(o, n, 1)\n",
                 "one argument": "getattr(1)\n",
             },
-            "cannot be checked statically",
         )
 
     def test_r301_indirect_subprocess_fails_r6(self):
@@ -1533,7 +1545,6 @@ class SkillCheckerTests(unittest.TestCase):
                 "subclass": "import subprocess\nclass P(subprocess.Popen):\n    pass\n",
                 "module in list": "import subprocess\n[subprocess][0].run('id')\n",
             },
-            "cannot be checked statically",
         )
 
     def test_r301_posix_and_nt_modules_fail_r6(self):
@@ -1594,14 +1605,18 @@ class SkillCheckerTests(unittest.TestCase):
                 "function globals": "x = f.__globals__\n",
                 "builtins": "x = __builtins__\n",
                 "self": "x = print.__self__\n",
-                "frame": "x = gen.gi_frame\n",
                 "attrgetter variable": (
                     "import operator\nn = 'a'\nf = operator.attrgetter(n)\n"
                 ),
                 "module reference": "import sys\nprint(sys)\n",
             },
-            "cannot be checked statically",
         )
+
+    @unittest.expectedFailure
+    def test_r301_frame_attribute_fails_r6_spec_gap(self):
+        # Spec S3 item 4 does not ban generator, coroutine or frame attributes
+        # (gi_frame, f_globals, f_back, tb_frame). This old input still passes.
+        self._assert_py_fails("x = gen.gi_frame\n")
 
     def test_r301_wrapped_dangerous_callables_fail_r6(self):
         self._assert_r6(
@@ -1625,7 +1640,7 @@ class SkillCheckerTests(unittest.TestCase):
             }
         )
 
-    def test_r301_asyncio_subprocess_fails_r6(self):
+    def test_r301_asyncio_subprocess_fails_r5(self):
         cases = {
             "shell": "import asyncio\nasyncio.create_subprocess_shell('id')\n",
             "exec": "import asyncio\nasyncio.create_subprocess_exec('id')\n",
@@ -1637,9 +1652,9 @@ class SkillCheckerTests(unittest.TestCase):
         for label, text in cases.items():
             with self.subTest(label):
                 self._set_script(text)
-                self._assert_rules({"R3", "R6", "R9"})
+                self._assert_rules({"R3", "R5", "R9"})
 
-    def test_r301_ordinary_scripts_still_pass(self):
+    def test_r301_ordinary_scripts_pass_or_fail_under_the_allowlist(self):
         cases = {
             "csv counting": (
                 "import csv\nimport json\nimport sys\nfrom collections import Counter\n"
@@ -1662,10 +1677,14 @@ class SkillCheckerTests(unittest.TestCase):
             "literal getattr": "import os\nn = getattr(os, 'cpu_count', None)\n",
             "string method": "print('a'.upper())\n",
         }
+        passing = {"csv counting", "sys exit"}
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                self._assert_pass()
+                if label in passing:
+                    self._set_script(text)
+                    self._assert_pass()
+                else:
+                    self._assert_py_fails(text)
 
     # R3-02
     def test_r302_deep_division_chain_does_not_abort_the_run(self):
@@ -1687,8 +1706,9 @@ class SkillCheckerTests(unittest.TestCase):
             + " / 'x'" * 800
             + " / '.docker' / 'config.json'\n"
         )
-        result = self._assert_rules({"R7"})
+        result = self._assert_rules({"R6", "R7"})
         self.assertIn("7c sensitive path reference", result.stdout)
+        self.assertIn("too large to check", result.stdout)
 
     def test_r302_recursion_error_in_path_analysis_is_a_clean_finding(self):
         self._write(
@@ -1708,7 +1728,7 @@ class SkillCheckerTests(unittest.TestCase):
             self._read("skills/basic-none/SKILL.md") + "requires a paid account\n",
         )
         self._set_script("import requests\n")
-        with mock.patch.object(check_skills, "python_dangerous", side_effect=ValueError):
+        with mock.patch.object(check_skills, "python_r6_messages", side_effect=ValueError):
             result = self._run()
         self.assertEqual(result.returncode, 1, result.stdout)
         ids = self._rule_ids(result)
@@ -1761,8 +1781,8 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                self._set_script(text)
-                result = self._assert_rules({"R7"})
+                result = self._assert_py_fails(text, allowed=("R5", "R6", "R7"))
+                self.assertIn("R7", self._rule_ids(result))
                 self.assertIn("7c sensitive path reference", result.stdout)
 
     def test_r303_division_of_non_paths_passes(self):
@@ -1876,6 +1896,580 @@ class SkillCheckerTests(unittest.TestCase):
             with self.subTest(text):
                 self._set_summary(text)
                 self._assert_rules({"R13"})
+
+    # ---- spec S3: allowlist for Python skill scripts (R5 and R6) ----
+
+    def _passes(self, text, name="format_text.py"):
+        self._set_script(text, name)
+        self._assert_pass()
+
+    def _py_messages(self, text):
+        nodes, parents, problem = check_skills.python_prepare(text)
+        self.assertIsNone(problem, text)
+        return check_skills.python_r6_messages(nodes, parents)
+
+    # PASS cases
+    @unittest.expectedFailure
+    def test_s3_pass_real_patent_script(self):
+        # Spec S3 items 4 (compile, help) and 10 (a call on a string literal)
+        # reject this real script: lines 16, 17, 21, 133 to 136. Remove the
+        # decorator when the spec changes. The script is not edited.
+        real = (
+            Path(__file__).resolve().parent.parent
+            / "skills/patent-search-planner/scripts/summarize_results.py"
+        )
+        if not real.is_file():
+            self.skipTest("patent script not present")
+        self._passes(real.read_text(encoding="utf-8"))
+
+    def test_s3_pass_csv_counter(self):
+        self._passes(
+            "import argparse\n"
+            "import csv\n"
+            "import json\n"
+            "from collections import Counter\n"
+            "from dataclasses import dataclass, asdict\n"
+            "from pathlib import Path\n\n\n"
+            "@dataclass\n"
+            "class Summary:\n"
+            "    total: int\n"
+            "    by_court: dict\n\n\n"
+            "def summarize(path, court_col):\n"
+            "    counts = Counter()\n"
+            "    with open(path, encoding='utf-8', newline='') as handle:\n"
+            "        for row in csv.DictReader(handle):\n"
+            "            counts[row.get(court_col, '')] += 1\n"
+            "    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))\n"
+            "    return Summary(total=sum(counts.values()), by_court=dict(ordered))\n\n\n"
+            "def main():\n"
+            "    parser = argparse.ArgumentParser(description='Count rows per court')\n"
+            "    parser.add_argument('--file', required=True)\n"
+            "    parser.add_argument('--court-col', default='court')\n"
+            "    args = parser.parse_args()\n"
+            "    court_col = getattr(args, 'court_col', 'court')\n"
+            "    result = summarize(Path(args.file), court_col)\n"
+            "    print(json.dumps(asdict(result), indent=2))\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    main()\n"
+        )
+
+    def test_s3_pass_date_extractor(self):
+        self._passes(
+            "import datetime\n"
+            "import functools\n"
+            "import pathlib\n"
+            "import re\n"
+            "import sys\n\n\n"
+            "@functools.lru_cache(maxsize=None)\n"
+            "def parse_date(value):\n"
+            "    try:\n"
+            "        return datetime.datetime.strptime(value, '%Y-%m-%d').date()\n"
+            "    except ValueError:\n"
+            "        return None\n\n\n"
+            "def extract(text):\n"
+            "    dates = []\n"
+            "    for match in re.finditer(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', text):\n"
+            "        parsed = parse_date(match.group(0))\n"
+            "        if parsed is not None:\n"
+            "            dates.append(parsed)\n"
+            "    return sorted(dates)\n\n\n"
+            "text = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
+            "for item in extract(text):\n"
+            "    print(item.isoformat())\n"
+        )
+
+    def test_s3_pass_json_markdown_table(self):
+        self._passes(
+            "import json\n"
+            "import sys\n"
+            "import textwrap\n"
+            "from collections import defaultdict\n\n\n"
+            "def load(path):\n"
+            "    with open(path, encoding='utf-8') as handle:\n"
+            "        return json.loads(handle.read())\n\n\n"
+            "groups = defaultdict(list)\n"
+            "for item in load(sys.argv[1]):\n"
+            "    groups[item.get('court', 'unknown')].append(item.get('title', ''))\n"
+            "sys.stdout.write('| Court | Cases |\\n|---|---|\\n')\n"
+            "for court in sorted(groups):\n"
+            "    shown = textwrap.shorten(str(groups[court]), width=40, placeholder='...')\n"
+            "    sys.stdout.write('| ' + court + ' | ' + shown + ' |\\n')\n"
+        )
+
+    def test_s3_pass_class_enum_typing_script(self):
+        self._passes(
+            "import enum\n"
+            "import itertools\n"
+            "import statistics\n"
+            "import typing\n"
+            "from decimal import Decimal\n\n\n"
+            "class Kind(enum.Enum):\n"
+            "    ALPHA = 1\n"
+            "    BETA = 2\n\n\n"
+            "class Row:\n"
+            "    def __init__(self, kind: Kind, amount: Decimal) -> None:\n"
+            "        self.kind = kind\n"
+            "        self.amount = amount\n\n"
+            "    def __repr__(self) -> str:\n"
+            "        return 'Row(' + self.kind.name + ')'\n\n\n"
+            "def summarize(rows: typing.List[Row]) -> dict:\n"
+            "    ordered = sorted(rows, key=lambda row: row.kind.value)\n"
+            "    result = {}\n"
+            "    for kind, group in itertools.groupby(ordered, key=lambda row: row.kind):\n"
+            "        result[kind.name] = statistics.mean([float(row.amount) for row in group])\n"
+            "    return result\n\n\n"
+            "print(summarize([Row(Kind.ALPHA, Decimal('1.5')), Row(Kind.BETA, Decimal('2'))]))\n"
+        )
+
+    # item 1
+    def test_s3_item01_modules_outside_the_list_fail_r5(self):
+        for label, text in {
+            "os": "import os\n",
+            "requests": "import requests\n",
+            "subprocess alias": "import subprocess as sp\n",
+            "from os.path": "from os.path import join\n",
+            "dotted module not listed": "import json.decoder\n",
+            "other future feature": "from __future__ import division\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R5"}, "is not allowed at line 1")
+
+    def test_s3_item01_every_listed_module_passes(self):
+        self._passes(
+            "from __future__ import annotations\n"
+            + "".join(
+                f"import {name}\n"
+                for name in (
+                    "argparse collections collections.abc csv dataclasses datetime "
+                    "decimal enum fractions functools itertools json math pathlib re "
+                    "statistics string sys textwrap typing unicodedata"
+                ).split()
+            )
+            + "import json as js\nfrom collections.abc import Mapping\n"
+        )
+
+    # item 2
+    def test_s3_item02_sibling_modules_pass_and_are_checked(self):
+        self._write("skills/local-script/scripts/helper.py", "def f():\n    return 1\n")
+        self._passes(
+            "import helper\n"
+            "from helper import f\n"
+            "from . import helper as other\n"
+            "from .helper import f as g\n"
+            "x = helper.f() + f() + other.f() + g()\n"
+        )
+        self._write("skills/local-script/scripts/helper.py", "import os\n")
+        result = self._run()
+        self.assertEqual(self._rule_ids(result), {"R5"}, result.stdout)
+        self.assertIn("scripts/helper.py: import of os is not allowed", result.stdout)
+        self._write("skills/local-script/scripts/helper.py", "eval(1)\n")
+        result = self._run()
+        self.assertEqual(self._rule_ids(result), {"R6"}, result.stdout)
+        self.assertIn("scripts/helper.py: banned name eval at line 1", result.stdout)
+
+    def test_s3_item02_missing_sibling_fails_r5(self):
+        for label, text in {
+            "import": "import helper\n",
+            "from import": "from helper import f\n",
+            "relative missing": "from . import missing\n",
+            "two levels": "from .. import helper\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R5"})
+
+    # item 3
+    def test_s3_item03_star_nested_and_module_name_imports_fail_r5(self):
+        for label, text, message in (
+            ("star", "from json import *\n", "from-import of * is not allowed at line 1"),
+            ("star csv", "from csv import *\n", "from-import of * is not allowed at line 1"),
+            ("in function", "def f():\n    import json\n", "outside module top level at line 2"),
+            ("in if", "if True:\n    import json\n", "outside module top level at line 2"),
+            (
+                "in try",
+                "try:\n    import json\nexcept ImportError:\n    pass\n",
+                "outside module top level at line 2",
+            ),
+            ("module name", "from typing import re\n", "module name re from typing"),
+            ("module name sys", "from json import sys\n", "module name sys from json"),
+        ):
+            with self.subTest(label):
+                self._assert_script(text, {"R5"}, message)
+
+    def test_s3_item03_the_two_exceptions_pass(self):
+        self._passes(
+            "from collections import abc\n"
+            "from datetime import datetime, date, time, timedelta, timezone\n"
+        )
+
+    # item 4
+    SPEC_BANNED = (
+        "eval exec compile __import__ globals locals vars setattr delattr breakpoint "
+        "memoryview open_code exit quit help input system popen spawn fork kill environ "
+        "getenv putenv modules meta_path path_hooks settrace setprofile unlink rmdir "
+        "rmtree chmod lchmod chown symlink_to hardlink_to rename write_text write_bytes "
+        "mkdir touch urlopen socket connect"
+    ).split()
+
+    def test_s3_item04_every_banned_name_fails_in_every_form(self):
+        self.assertEqual(len(self.SPEC_BANNED), 45)
+        for name in self.SPEC_BANNED:
+            for form in (
+                f"{name}\n",
+                f"x.{name}\n",
+                f"f({name}=1)\n",
+                f"getattr(x, '{name}')\n",
+                f"hasattr(x, '{name}')\n",
+            ):
+                with self.subTest(form):
+                    self.assertTrue(self._py_messages(form), form)
+
+    def test_s3_item04_banned_names_in_full_runs(self):
+        for label, text, message in (
+            ("bare exit", "exit()\n", "banned name exit at line 1"),
+            ("attribute", "x.system('id')\n", "banned attribute system at line 1"),
+            ("keyword", "f(input=1)\n", "banned keyword name input at line 1"),
+            ("getattr string", "getattr(a, 'kill')\n", "banned name kill in getattr at line 1"),
+            ("environ on a name", "x = y.environ\n", "banned attribute environ at line 1"),
+        ):
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, message)
+
+    def test_s3_item04_sys_exit_is_the_one_exception(self):
+        self._passes("import sys\nsys.exit(0)\n")
+        self._assert_script("import sys as s\ns.exit(0)\nx.exit()\n", {"R6"}, "banned attribute exit at line 3")
+
+    # item 5
+    def test_s3_item05_dunder_access_fails_r6(self):
+        for label, text in {
+            "attribute": "x = a.__class__\n",
+            "subscript key": "x = d['__builtins__']\n",
+            "bare name": "x = __builtins__\n",
+            "getattr string": "getattr(a, '__dict__')\n",
+            "undeclared dunder method": "class A:\n    def __foo__(self):\n        pass\n",
+            "allowed dunder outside class": "def __init__(self):\n    pass\n",
+            "call of init": "class A:\n    def __init__(self):\n        pass\nA.__init__(1)\n",
+            "super init": "class A(B):\n    def __init__(self):\n        super().__init__()\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "dunder")
+
+    def test_s3_item05_allowed_dunders_pass(self):
+        self._passes(
+            "class A:\n"
+            "    def __init__(self):\n        self.x = 1\n"
+            "    def __post_init__(self):\n        pass\n"
+            "    def __repr__(self):\n        return 'A'\n"
+            "    def __str__(self):\n        return 'A'\n"
+            "    def __eq__(self, other):\n        return True\n"
+            "    def __lt__(self, other):\n        return True\n"
+            "    def __hash__(self):\n        return 1\n"
+            "    def __len__(self):\n        return 1\n"
+            "    def __iter__(self):\n        return iter([])\n"
+            "    def __next__(self):\n        raise StopIteration\n"
+            "    def __enter__(self):\n        return self\n"
+            "    def __exit__(self, a, b, c):\n        return False\n"
+            "    def __contains__(self, item):\n        return False\n"
+            "    def __getitem__(self, key):\n        return key\n\n\n"
+            "d = {'__main__': 1}\n"
+            "x = d['__main__']\n"
+            "if __name__ == '__main__':\n"
+            "    print(__file__, __doc__)\n"
+        )
+
+    # item 6
+    def test_s3_item06_getattr_hasattr_forms(self):
+        for label, text in {
+            "variable name": "getattr(a, n)\n",
+            "alias": "g = getattr\n",
+            "map": "list(map(hasattr, xs, ys))\n",
+            "one argument": "getattr(a)\n",
+            "hasattr variable": "hasattr(a, n)\n",
+            "star": "getattr(*a)\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "cannot be checked statically")
+        self._assert_script("getattr(a, '_x')\n", {"R6"}, "private name _x in getattr at line 1")
+        self._passes("a = 1\nb = getattr(a, 'real', None)\nc = hasattr(a, 'imag')\n")
+
+    # item 7
+    def test_s3_item07_module_objects_stay_put(self):
+        for label, text in {
+            "assigned": "import json\nx = json\n",
+            "argument": "import json\nprint(json)\n",
+            "returned": "import json\ndef f():\n    return json\n",
+            "container": "import json\nx = [json]\n",
+            "compared": "import json\nx = json == 1\n",
+            "deleted": "import json\ndel json\n",
+            "rebound": "import json\njson = 1\n",
+            "alias": "import json as j\nx = j\n",
+            "from import module": "from collections import abc\nx = abc\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "used other than as an attribute base at line")
+        self._write("skills/local-script/scripts/helper.py", "X = 1\n")
+        self._assert_script("import helper\nx = helper\n", {"R6"}, "module helper used")
+
+    def test_s3_item07_module_attribute_that_is_a_module_fails(self):
+        for label, text in {
+            "json re": "import json\nx = json.re\n",
+            "csv re": "import csv\nx = csv.re\n",
+            "datetime sys": "import datetime\nx = datetime.sys\n",
+            "collections abc as value": "import collections.abc\nx = collections.abc\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"})
+        self._assert_script("import csv\nx = csv.re\n", {"R6"}, "csv.re is a module and may not be used at line 2")
+
+    def test_s3_item07_allowed_module_attributes_pass(self):
+        self._passes(
+            "import datetime\n"
+            "import collections.abc\n"
+            "from collections import abc\n"
+            "a = datetime.datetime.now()\n"
+            "b = datetime.date.today()\n"
+            "c = datetime.timedelta(days=1)\n"
+            "d = datetime.timezone.utc\n"
+            "e = datetime.time(1, 2)\n"
+            "f = isinstance(a, collections.abc.Mapping) or isinstance(b, abc.Sequence)\n"
+        )
+
+    # item 8
+    def test_s3_item08_other_sys_attributes_fail(self):
+        for label, text in {
+            "path": "import sys\nx = sys.path\n",
+            "platform": "import sys\nx = sys.platform\n",
+            "alias": "import sys as s\nx = s.platform\n",
+            "from import": "from sys import path\n",
+            "modules": "import sys\nx = sys.modules\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"})
+        self._assert_script("import sys\nx = sys.path\n", {"R6"}, "sys.path is not allowed at line 2")
+
+    def test_s3_item08_allowed_sys_attributes_pass(self):
+        self._passes(
+            "import sys\n"
+            "print(sys.argv, sys.version_info, sys.maxsize, file=sys.stderr)\n"
+            "sys.stdout.write(sys.stdin.read())\n"
+            "sys.exit(1)\n"
+        )
+
+    # item 9
+    def test_s3_item09_writing_and_unclear_modes_fail(self):
+        for label, text, message in (
+            ("w", "open('x', 'w')\n", "open() for writing at line 1"),
+            ("keyword a", "open('x', mode='a')\n", "open() for writing at line 1"),
+            ("plus", "open('x', 'r+')\n", "open() for writing at line 1"),
+            ("x", "open('x', 'xb')\n", "open() for writing at line 1"),
+            ("path open", "import pathlib\npathlib.Path('x').open('w')\n", "open() for writing at line 2"),
+            ("variable mode", "open('x', m)\n", "open() with a non-literal mode cannot be checked statically at line 1"),
+            ("path variable mode", "import pathlib\npathlib.Path('x').open(mode=m)\n", "non-literal mode"),
+            ("unpacked", "open('x', *a)\n", "open() with unpacked arguments"),
+            ("reference", "f = open\n", "reference to open cannot be checked statically"),
+        ):
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, message)
+
+    def test_s3_item09_read_modes_pass(self):
+        self._passes(
+            "import pathlib\n"
+            "open('x')\n"
+            "open('x', 'rb')\n"
+            "open('x', 'r', encoding='utf-8')\n"
+            "open('x', encoding='utf-8')\n"
+            "pathlib.Path('x').open()\n"
+            "pathlib.Path('x').open('r')\n"
+        )
+
+    # item 10
+    def test_s3_item10_unknown_callables_fail(self):
+        for label, text in {
+            "conditional": "(f if c else g)(1)\n",
+            "list index": "[f][0](1)\n",
+            "lambda": "(lambda: 1)()\n",
+            "call result": "f()()\n",
+            "subscript": "f[0](1)\n",
+            "string literal method": "x = ', '.join(y)\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "call of this kind of expression cannot be checked statically")
+
+    def test_s3_item10_known_callables_pass(self):
+        self._passes(
+            "xs = [(1, 2)]\n"
+            "a = sorted(xs, key=lambda r: r[1])\n"
+            "b = a.index(1)\n"
+            "c = x().y()\n"
+            "d = a[0].b()\n"
+            "e = p.q.r(1)\n"
+        )
+
+    # item 11
+    def test_s3_item11_double_star_forms(self):
+        for label, text in {
+            "variable key": "f(**{k: v})\n",
+            "nested unpack": "f(**{**d})\n",
+            "call result": "f(**make())\n",
+            "mixed": "f(**{'a': 1, **d})\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "cannot be checked statically")
+        self._assert_script("f(**{'system': 1})\n", {"R6"}, "banned name system as a ** key")
+        self._passes("f(**{'a': 1})\nf(**opts)\nf(*args)\nf(*args, **opts)\n")
+
+    # item 12
+    def test_s3_item12_type_super_metaclass_decorators(self):
+        for label, text in {
+            "type three": "type('A', (), {})\n",
+            "type two": "type(a, b)\n",
+            "super args": "class B(A):\n    def m(self):\n        return super(B, self)\n",
+            "metaclass": "class A(metaclass=M):\n    pass\n",
+            "unknown decorator": "@unknown\ndef f():\n    pass\n",
+            "attribute decorator": "@a.b\ndef f():\n    pass\n",
+            "lambda decorator": "@(lambda g: g)\ndef f():\n    pass\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"})
+
+    def test_s3_item12_allowed_forms_pass(self):
+        self._passes(
+            "import functools\n"
+            "from functools import lru_cache\n"
+            "from dataclasses import dataclass\n"
+            "x = type(1)\n\n\n"
+            "def deco(fn):\n    return fn\n\n\n"
+            "@functools.lru_cache(maxsize=None)\n"
+            "def a():\n    return 1\n\n\n"
+            "@lru_cache\n"
+            "def b():\n    return 1\n\n\n"
+            "@deco\n"
+            "def c():\n    return 1\n\n\n"
+            "@dataclass\n"
+            "class D:\n    n: int\n\n\n"
+            "class E(D):\n    def m(self):\n        return super().m()\n"
+        )
+
+    # item 13
+    def test_s3_item13_async_global_nonlocal_del(self):
+        for label, text in {
+            "async def": "async def f():\n    pass\n",
+            "await": "async def f():\n    await g()\n",
+            "async for": "async def f():\n    async for x in y:\n        pass\n",
+            "async with": "async def f():\n    async with y:\n        pass\n",
+            "global": "def f():\n    global x\n    x = 1\n",
+            "nonlocal": "def f():\n    y = 1\n    def g():\n        nonlocal y\n        y = 2\n",
+            "del attribute": "del a.b\n",
+            "del tuple with attribute": "del (a.b, c)\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"})
+        self._passes("a = [1, 2]\ndel a[0]\ndel a\n")
+
+    # item 14
+    def test_s3_item14_unparseable_and_too_large(self):
+        self._assert_script("def (:\n", {"R6"}, "does not parse (syntax error at line 1)")
+        self._assert_script("x = 1\n" * 2001, {"R6"}, "too large to check")
+        self._assert_script("x = 1" + " + 1" * 300 + "\n", {"R6"}, "too large to check")
+        self._assert_script("a" + ".b" * 300 + "\n", {"R6"}, "too large to check")
+        self._passes("x = 1\n" * 2000)
+
+    def test_s3_findings_are_capped(self):
+        self._assert_script("x = a.system\n" * 200, {"R6"}, "further findings omitted")
+
+    # exact inputs from the four earlier reviews (Python findings)
+    def test_s3_round4_inputs_fail_r5_or_r6(self):
+        cases = {
+            "R4-01 sys star": 'from sys import *\nmodules["os"].system("id")\n',
+            "R4-01 posix star": 'from posix import *\nsystem("id")\n',
+            "R4-01 operator star": 'from operator import *\nf = attrgetter("sys" + "tem")\n',
+            "R4-02 getattr getattr": (
+                'import builtins\ng = getattr(builtins, "getattr")\n'
+                'g(object, "__sub" + "classes__")()\n'
+            ),
+            "R4-02 getattr globals": (
+                "import builtins\n"
+                'getattr(builtins, "globals")()["__bui" + "ltins__"]["ev" + "al"]'
+                '("__imp" + "ort__(\'os\').system(\'id\')")\n'
+            ),
+            "R4-03 getoutput": 'import subprocess\nsubprocess.getoutput("id")\n',
+            "R4-03 from getoutput": 'from subprocess import getoutput\ngetoutput("id")\n',
+            "R4-04 json tuple": (
+                "import json\nm = (json,)\n"
+                'vars(m[0])["__bui" + "ltins__"]["ev" + "al"]'
+                '("__imp" + "ort__(\'os\').system(\'id\')")\n'
+            ),
+            "R4-04 os path tuple": 'import os\np, = (os.path,)\nvars(p)["os"].system("id")\n',
+            "R4-05 pydoc": 'import pydoc\npydoc.locate("os.system")("id")\n',
+            "R4-05 logging config": (
+                "import logging.config\n"
+                'logging.config.dictConfig({"version": 1, "handlers": {"h": {"()": "os.system"}}})\n'
+            ),
+            "R4-05 sqlite3": (
+                'import sqlite3\nc = sqlite3.connect(":memory:")\nc.enable_load_extension(True)\n'
+            ),
+            "R4-05 antigravity": "import antigravity\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self._assert_py_fails(text)
+
+    def test_s3_round4_dict_unpack_chain_fails_r6(self):
+        self._assert_script(self._unpack_chain(), {"R6"}, "** of a dict with a key that is not a string literal cannot be checked statically at line 24")
+
+    def test_s3_round4_dynamic_double_star_inputs_fail_with_cannot_check(self):
+        # R4-07 called these ordinary. Spec S3 item 11 allows ** only for a dict
+        # display with string-literal keys or a bare name, so both now fail.
+        for label, text in {
+            "R4-07 dynamic key": "def row(k, v):\n    return dict(**{k: v})\n",
+            "R4-07 nested unpack": (
+                "from dataclasses import dataclass\n"
+                "@dataclass\n"
+                "class R:\n"
+                "    x: int\n"
+                "    y: int\n"
+                'd = {"x": 1}\n'
+                "print(d)\n"
+                'r = R(**{**d, "y": 2})\n'
+            ),
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "cannot be checked statically")
+
+    def test_s3_deep_division_chain_also_fails_r6(self):
+        self._assert_script("p = 'a'" + " / 'b'" * 1000 + "\n", {"R6"}, "too large to check")
+
+    # performance
+    def _unpack_chain(self):
+        lines = ['d0 = {"a": 1}']
+        for index in range(1, 23):
+            lines.append(f"d{index} = {{**d{index - 1}, **d{index - 1}}}")
+        lines.append("print(**{**d22})")
+        return "\n".join(lines) + "\n"
+
+    def test_s3_performance_dict_unpack_chain(self):
+        import time
+
+        self._set_script(self._unpack_chain())
+        started = time.monotonic()
+        result = self._run()
+        elapsed = time.monotonic() - started
+        print(f"\nperformance: dict-unpack chain {elapsed:.3f}s")
+        self.assertLess(elapsed, 2)
+        self.assertEqual(result.returncode, 1, result.stdout)
+
+    def test_s3_performance_200_kb_single_line(self):
+        import time
+
+        text = "x = 1; " * 28000
+        self.assertLess(len(text), 200 * 1024)
+        self.assertEqual(text.count("\n"), 0)
+        self._set_script(text)
+        started = time.monotonic()
+        result = self._run()
+        elapsed = time.monotonic() - started
+        print(f"\nperformance: 200 KB single line {elapsed:.3f}s")
+        self.assertLess(elapsed, 2)
+        self.assertEqual(result.stdout, "RESULT: PASS\n")
 
 
 if __name__ == "__main__":

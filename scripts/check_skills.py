@@ -710,6 +710,328 @@ def check_r4(skill, root, skill_text, scripts, include_skill=True):
     return findings
 
 
+PY_MODULES = frozenset(
+    {
+        "argparse",
+        "collections",
+        "collections.abc",
+        "csv",
+        "dataclasses",
+        "datetime",
+        "decimal",
+        "enum",
+        "fractions",
+        "functools",
+        "itertools",
+        "json",
+        "math",
+        "pathlib",
+        "re",
+        "statistics",
+        "string",
+        "sys",
+        "textwrap",
+        "typing",
+        "unicodedata",
+    }
+)
+PY_STDLIB_NAME_OK = frozenset(
+    {
+        ("collections", "abc"),
+        ("datetime", "datetime"),
+        ("datetime", "date"),
+        ("datetime", "time"),
+        ("datetime", "timedelta"),
+        ("datetime", "timezone"),
+    }
+)
+PY_BANNED = frozenset(
+    (
+        "eval exec compile __import__ globals locals vars setattr delattr breakpoint "
+        "memoryview open_code exit quit help input system popen spawn fork kill environ "
+        "getenv putenv modules meta_path path_hooks settrace setprofile unlink rmdir "
+        "rmtree chmod lchmod chown symlink_to hardlink_to rename write_text write_bytes "
+        "mkdir touch urlopen socket connect"
+    ).split()
+)
+PY_DUNDER_NAMES = frozenset({"__name__", "__file__", "__doc__"})
+PY_METHOD_DUNDERS = frozenset(
+    (
+        "__init__ __post_init__ __repr__ __str__ __eq__ __lt__ __hash__ __len__ "
+        "__iter__ __next__ __enter__ __exit__ __contains__ __getitem__"
+    ).split()
+)
+PY_SYS_OK = frozenset(
+    {"argv", "exit", "stdin", "stdout", "stderr", "version_info", "maxsize"}
+)
+PY_MAX_LINES = 2000
+PY_MAX_DEPTH = 200
+PY_MAX_FINDINGS = 50
+
+
+def is_dunder(name):
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+
+def python_prepare(text):
+    """Parse once and list the nodes iteratively: (nodes, parents, problem)."""
+    lines = len(text.splitlines())
+    if lines > PY_MAX_LINES:
+        return None, None, f"Python script is too large to check ({lines} lines)"
+    try:
+        tree = ast.parse(text)
+    except (RecursionError, MemoryError):
+        return None, None, "Python script is too large to check (nesting)"
+    except (SyntaxError, ValueError) as error:
+        line = getattr(error, "lineno", None) or 0
+        return None, None, f"Python script does not parse (syntax error at line {line})"
+    nodes, parents, stack = [], {}, [(tree, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > PY_MAX_DEPTH:
+            line = getattr(node, "lineno", 0)
+            return None, None, f"Python script is too large to check (nesting deeper than {PY_MAX_DEPTH} at line {line})"
+        nodes.append(node)
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+            stack.append((child, depth + 1))
+    return nodes, parents, None
+
+
+def python_report(found):
+    found.sort(key=lambda item: item[0])
+    messages = [message for _, message in found[:PY_MAX_FINDINGS]]
+    if len(found) > PY_MAX_FINDINGS:
+        messages.append(f"{len(found) - PY_MAX_FINDINGS} further findings omitted")
+    return messages
+
+
+def python_r5_messages(nodes, parents, local_modules):
+    """R5, items 1 to 3: which modules a script may import, and where."""
+    found = []
+
+    def add(node, text):
+        found.append((node.lineno, f"{text} at line {node.lineno}"))
+
+    for node in nodes:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if not isinstance(parents.get(node), ast.Module):
+            add(node, "import statement outside module top level")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name not in PY_MODULES and alias.name not in local_modules:
+                    add(node, f"import of {alias.name} is not allowed")
+            continue
+        module = node.module
+        if node.level == 0:
+            if module == "__future__":
+                for alias in node.names:
+                    if alias.name != "annotations":
+                        add(node, f"import of {alias.name} from __future__ is not allowed")
+                continue
+            if module not in PY_MODULES and module not in local_modules:
+                add(node, f"import from {module} is not allowed")
+        elif node.level > 1 or (module is not None and module not in local_modules):
+            add(node, "relative import is not allowed")
+        for alias in node.names:
+            name = alias.name
+            if name == "*":
+                add(node, "from-import of * is not allowed")
+            elif module is None:
+                if node.level == 1 and name not in local_modules:
+                    add(node, f"relative import of {name} is not allowed")
+            elif name in sys.stdlib_module_names and (module, name) not in PY_STDLIB_NAME_OK:
+                add(node, f"import of the module name {name} from {module} is not allowed")
+    return python_report(found)
+
+
+def python_r6_messages(nodes, parents):
+    """R6, items 4 to 13: an allowlist of names, attributes and calls."""
+    found = []
+
+    def add(node, text):
+        line = getattr(node, "lineno", 0)
+        found.append((line, f"{text} at line {line}"))
+
+    def unchecked(node, text):
+        add(node, f"{text} cannot be checked statically")
+
+    modules, from_names, defined = {}, {}, set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    modules[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".")[0]
+                    modules[top] = top
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if node.level and node.module is None:
+                    modules[bound] = alias.name
+                elif (node.module, alias.name) == ("collections", "abc"):
+                    modules[bound] = "collections.abc"
+                else:
+                    from_names[bound] = node.module or ""
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+
+    def base_of(expression):
+        while isinstance(expression, ast.Attribute):
+            expression = expression.value
+        return expression
+
+    def is_string(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+    def check_open(node, func):
+        if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
+            keyword.arg is None for keyword in node.keywords
+        ):
+            unchecked(node, "open() with unpacked arguments")
+            return
+        position = 1 if isinstance(func, ast.Name) else 0
+        if len(node.args) > position:
+            mode = node.args[position]
+        else:
+            mode = next((k.value for k in node.keywords if k.arg == "mode"), None)
+        if mode is None:
+            return
+        if not is_string(mode):
+            unchecked(node, "open() with a non-literal mode")
+        elif any(letter in mode.value for letter in "wax+"):
+            add(node, "open() for writing")
+
+    def check_call(node):
+        func = node.func
+        if not (
+            isinstance(func, ast.Name)
+            or (isinstance(func, ast.Attribute) and isinstance(base_of(func), (ast.Name, ast.Call, ast.Subscript)))
+        ):
+            unchecked(node, "call of this kind of expression")
+        fname = func.id if isinstance(func, ast.Name) else None
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if fname in ("getattr", "hasattr"):
+            args = node.args
+            if len(args) < 2 or isinstance(args[0], ast.Starred) or not is_string(args[1]):
+                unchecked(node, f"{fname} with a non-literal attribute name")
+            else:
+                value = args[1].value
+                if value in PY_BANNED:
+                    add(node, f"banned name {value} in {fname}")
+                elif is_dunder(value):
+                    add(node, f"dunder name {value} in {fname}")
+                elif value.startswith("_"):
+                    add(node, f"private name {value} in {fname}")
+            for extra in args[2:]:
+                if is_string(extra) and is_dunder(extra.value):
+                    add(node, f"dunder name {extra.value} in {fname}")
+        elif fname == "type" and (len(node.args) + len(node.keywords) > 1 or starred):
+            add(node, "type() with several arguments")
+        elif fname == "super" and (node.args or node.keywords):
+            add(node, "super() with arguments")
+        if fname == "open" or (isinstance(func, ast.Attribute) and func.attr == "open"):
+            check_open(node, func)
+
+    def check_decorator(decorator):
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        base = base_of(target)
+        if not isinstance(base, ast.Name):
+            unchecked(decorator, "decorator expression")
+            return
+        source = modules.get(base.id) if isinstance(target, ast.Attribute) else from_names.get(base.id)
+        if source not in ("functools", "dataclasses") and base.id not in defined:
+            add(decorator, f"decorator {base.id} is not allowed")
+
+    for node in nodes:
+        parent = parents.get(node)
+        if isinstance(node, ast.Name):
+            name = node.id
+            is_func = isinstance(parent, ast.Call) and parent.func is node
+            if name in PY_BANNED:
+                add(node, f"banned name {name}")
+            elif is_dunder(name) and name not in PY_DUNDER_NAMES:
+                add(node, f"dunder name {name}")
+            if name in ("getattr", "hasattr", "open") and not is_func:
+                unchecked(node, f"reference to {name}")
+            if name in modules and not (isinstance(parent, ast.Attribute) and parent.value is node):
+                add(node, f"module {name} used other than as an attribute base")
+        elif isinstance(node, ast.arg):
+            if node.arg in modules:
+                add(node, f"parameter {node.arg} hides a module")
+        elif isinstance(node, ast.Attribute):
+            attr, real = node.attr, None
+            if isinstance(node.value, ast.Name):
+                real = modules.get(node.value.id)
+            if attr in PY_BANNED and not (attr == "exit" and real == "sys"):
+                add(node, f"banned attribute {attr}")
+            elif is_dunder(attr):
+                add(node, f"dunder attribute {attr}")
+            if real is not None:
+                if real == "sys" and attr not in PY_SYS_OK:
+                    add(node, f"sys.{attr} is not allowed")
+                if attr in sys.stdlib_module_names and (real, attr) not in PY_STDLIB_NAME_OK:
+                    add(node, f"{real}.{attr} is a module and may not be used")
+                if not isinstance(node.ctx, ast.Load):
+                    add(node, f"assignment to {real}.{attr}")
+                if (real, attr) == ("collections", "abc") and not (
+                    isinstance(parent, ast.Attribute) and parent.value is node
+                ):
+                    add(node, "module collections.abc used other than as an attribute base")
+        elif isinstance(node, ast.Call):
+            check_call(node)
+        elif isinstance(node, ast.keyword):
+            if node.arg in PY_BANNED:
+                add(node, f"banned keyword name {node.arg}")
+            elif node.arg is None:
+                value = node.value
+                if isinstance(value, ast.Dict):
+                    for key in value.keys:
+                        if not is_string(key):
+                            unchecked(node, "** of a dict with a key that is not a string literal")
+                            break
+                        if key.value in PY_BANNED:
+                            add(node, f"banned name {key.value} as a ** key")
+                elif not isinstance(value, ast.Name):
+                    unchecked(node, "** of this expression")
+        elif isinstance(node, ast.Subscript):
+            key = node.slice
+            if is_string(key) and is_dunder(key.value) and key.value != "__main__":
+                add(node, f"dunder key {key.value}")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in PY_BANNED or is_dunder(alias.name):
+                    add(node, f"banned name {alias.name} imported")
+                if node.module == "sys" and node.level == 0:
+                    if alias.name != "*" and alias.name not in PY_SYS_OK:
+                        add(node, f"sys.{alias.name} is not allowed")
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if (
+                isinstance(node, ast.FunctionDef)
+                and is_dunder(node.name)
+                and not (node.name in PY_METHOD_DUNDERS and isinstance(parent, ast.ClassDef))
+            ):
+                add(node, f"dunder definition {node.name}")
+            if isinstance(node, ast.ClassDef) and any(k.arg == "metaclass" for k in node.keywords):
+                add(node, "class with a metaclass keyword")
+            for decorator in node.decorator_list:
+                check_decorator(decorator)
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                parts = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+                if not all(isinstance(part, (ast.Name, ast.Subscript)) for part in parts):
+                    add(node, "del of something other than a name or subscript")
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            add(node, "global or nonlocal statement")
+        elif isinstance(node, (ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith, ast.Await)):
+            add(node, "async construct")
+        elif isinstance(node, ast.comprehension) and node.is_async:
+            add(node.target, "async comprehension")
+    return python_report(found)
+
+
 def check_r5(skill, root, scripts, all_scripts=None):
     findings = []
     pool = scripts if all_scripts is None else all_scripts
@@ -717,539 +1039,12 @@ def check_r5(skill, root, scripts, all_scripts=None):
     for path, text in scripts:
         if path.suffix != ".py":
             continue
-        tree = python_tree(text)
-        if tree is None:
+        nodes, parents, problem = python_prepare(text)
+        if problem is not None:
             continue
-        imported = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.extend(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                imported.append(node.module.split(".")[0])
-        for module in sorted(set(imported)):
-            if module not in sys.stdlib_module_names and module not in local_modules:
-                findings.append(finding("R5", path, root, f"non-standard import {module}"))
+        for message in python_r5_messages(nodes, parents, local_modules):
+            findings.append(finding("R5", path, root, message))
     return findings
-
-
-DANGEROUS_BARE = {"eval", "exec", "compile", "__import__"}
-DANGEROUS_CALLS = (
-    {
-        "os.system",
-        "os.popen",
-        "importlib.import_module",
-        "importlib.util.spec_from_file_location",
-        "importlib.util.module_from_spec",
-        "importlib.util.spec_from_loader",
-        "pickle.load",
-        "pickle.loads",
-        "pickle.Unpickler",
-        "_pickle.load",
-        "_pickle.loads",
-        "_pickle.Unpickler",
-        "marshal.load",
-        "marshal.loads",
-        "pty.spawn",
-        "asyncio.create_subprocess_shell",
-        "asyncio.create_subprocess_exec",
-        "asyncio.subprocess.create_subprocess_shell",
-        "asyncio.subprocess.create_subprocess_exec",
-        "os.startfile",
-        "os.fork",
-        "os.forkpty",
-        "sys.modules",
-        "sys.meta_path",
-        "sys.path_hooks",
-        "sys.settrace",
-        "sys.setprofile",
-        "sys.addaudithook",
-        "sys.breakpointhook",
-    }
-    | DANGEROUS_BARE
-    | {
-        prefix + "." + name
-        for prefix in ("builtins", "__builtins__")
-        for name in DANGEROUS_BARE
-    }
-)
-DANGEROUS_PREFIXES = (
-    "os.exec",
-    "os.spawn",
-    "os.posix_spawn",
-    "runpy.",
-    "importlib.machinery.",
-    "sys._",
-)
-SENSITIVE_MODULES = {
-    "os",
-    "importlib",
-    "pickle",
-    "_pickle",
-    "marshal",
-    "runpy",
-    "ctypes",
-    "_ctypes",
-    "builtins",
-    "subprocess",
-    "pty",
-}
-
-
-DANGEROUS_ATTRS = {
-    "__globals__",
-    "__builtins__",
-    "__subclasses__",
-    "__import__",
-    "__class__",
-    "__mro__",
-    "__bases__",
-    "__base__",
-    "__dict__",
-    "__getattribute__",
-    "__code__",
-    "__closure__",
-    "__loader__",
-    "__spec__",
-    "__self__",
-    "__reduce__",
-    "__reduce_ex__",
-    "f_globals",
-    "f_locals",
-    "f_builtins",
-    "f_back",
-    "f_code",
-    "gi_frame",
-    "gi_code",
-    "cr_frame",
-    "cr_code",
-    "ag_frame",
-    "ag_code",
-    "tb_frame",
-    "subprocess_shell",
-    "subprocess_exec",
-    "create_subprocess_shell",
-    "create_subprocess_exec",
-}
-DANGEROUS_NAMES = {"__builtins__", "__loader__", "__spec__"}
-UNCHECKABLE_MODULES = {
-    "importlib",
-    "imp",
-    "zipimport",
-    "pkgutil",
-    "ctypes",
-    "_ctypes",
-    "marshal",
-    "pickle",
-    "_pickle",
-    "cPickle",
-    "shelve",
-    "code",
-    "codeop",
-    "runpy",
-    "pty",
-    "multiprocessing",
-    "_posixsubprocess",
-    "_winapi",
-    "inspect",
-    "gc",
-    "timeit",
-    "cProfile",
-    "profile",
-    "pdb",
-    "bdb",
-    "trace",
-    "doctest",
-    "tkinter",
-    "_tkinter",
-    "venv",
-    "ensurepip",
-}
-ESCAPE_MODULES = {"os", "subprocess", "builtins", "sys", "importlib", "pty"}
-REFLECTION_CALLS = {"getattr", "setattr", "delattr"}
-DANGEROUS = "dangerous Python operation"
-UNCHECKABLE = "Python construct cannot be checked statically"
-SUBPROCESS_ATTRS = {
-    "run",
-    "Popen",
-    "call",
-    "check_call",
-    "check_output",
-    "getoutput",
-    "getstatusoutput",
-}
-FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
-
-
-def false_constant(node):
-    return isinstance(node, ast.Constant) and (
-        node.value is None
-        or node.value is False
-        or (type(node.value) is int and node.value == 0)
-    )
-
-
-def attr_name_dangerous(target, attr):
-    full = target + "." + attr
-    return (
-        full in DANGEROUS_CALLS
-        or full.startswith(DANGEROUS_PREFIXES)
-        or attr in DANGEROUS_BARE
-        or attr in DANGEROUS_ATTRS
-        or attr in {"system", "popen", "import_module", "modules", "startfile"}
-        or attr.startswith(("posix_spawn", "spawn", "exec"))
-        or (target.split(".")[0] == "subprocess" and attr in SUBPROCESS_ATTRS)
-    )
-
-
-def sensitive_target(name):
-    return name.split(".")[0] in SENSITIVE_MODULES | {"__builtins__"}
-
-
-def python_bindings(tree):
-    result = {}
-
-    def add(name, value=None):
-        result.setdefault(name, []).append(value)
-
-    parents = {}
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            parents[child] = parent
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            parent = parents.get(node)
-            if isinstance(parent, ast.Assign) and parent.targets == [node]:
-                add(node.id, parent.value)
-            elif isinstance(parent, ast.AnnAssign) and parent.target is node and parent.value:
-                add(node.id, parent.value)
-            else:
-                add(node.id)
-        elif isinstance(node, ast.arg):
-            add(node.arg)
-        elif isinstance(node, FUNCTION_NODES + (ast.ClassDef,)):
-            add(node.name)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                add(alias.asname or alias.name.split(".")[0])
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            for name in node.names:
-                add(name)
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            add(node.name)
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
-            add(node.name)
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            add(node.rest)
-    return parents, result
-
-
-def scope_names(scope):
-    names = set()
-    declared = set()
-    if isinstance(scope, FUNCTION_NODES + (ast.Lambda,)):
-        arguments = scope.args
-        for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs:
-            names.add(arg.arg)
-        for arg in (arguments.vararg, arguments.kwarg):
-            if arg is not None:
-                names.add(arg.arg)
-    stack = [scope.body] if isinstance(scope, ast.Lambda) else list(scope.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, FUNCTION_NODES + (ast.ClassDef,)):
-            names.add(node.name)
-            continue
-        if isinstance(node, ast.Lambda):
-            continue
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            declared.update(node.names)
-        stack.extend(ast.iter_child_nodes(node))
-    return names - declared
-
-
-def python_dangerous(tree):
-    imports = build_imports(tree)
-    parents, bindings = python_bindings(tree)
-    scope_cache = {}
-    constraints = []
-
-    def in_body(child, scope):
-        if isinstance(scope, ast.Lambda):
-            return child is scope.body
-        return child in scope.body
-
-    def locally_bound(node):
-        child = node
-        current = parents.get(node)
-        while current is not None:
-            if isinstance(current, FUNCTION_NODES + (ast.Lambda,)) and in_body(child, current):
-                if current not in scope_cache:
-                    scope_cache[current] = scope_names(current)
-                if node.id in scope_cache[current]:
-                    return True
-            child, current = current, parents.get(current)
-        return False
-
-    def enclosing_function(node):
-        child = node
-        current = parents.get(node)
-        while current is not None:
-            if isinstance(current, FUNCTION_NODES + (ast.Lambda,)) and in_body(child, current):
-                return current
-            child, current = current, parents.get(current)
-        return None
-
-    def once_value(name):
-        values = bindings.get(name)
-        if values and len(values) == 1:
-            return values[0]
-        return None
-
-    def safe_unpack_use(node):
-        parent = parents.get(node)
-        if isinstance(parent, ast.keyword) and parent.arg is None:
-            return True
-        if isinstance(parent, ast.Dict):
-            return any(
-                key is None and value is node for key, value in zip(parent.keys, parent.values)
-            )
-        return False
-
-    def all_uses_unpack(name, within=None):
-        for node in ast.walk(within if within is not None else tree):
-            if isinstance(node, ast.Name) and node.id == name:
-                if isinstance(node.ctx, ast.Load):
-                    if not safe_unpack_use(node):
-                        return False
-        return True
-
-    def dict_ok(node):
-        if isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values):
-                if key is None:
-                    if not dict_name_ok(value):
-                        return False
-                elif not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
-                    return False
-                elif key.value == "shell" and not false_constant(value):
-                    return False
-            return True
-        return False
-
-    def dict_name_ok(node):
-        if isinstance(node, ast.Dict):
-            return dict_ok(node)
-        if isinstance(node, ast.Name):
-            value = once_value(node.id)
-            return isinstance(value, ast.Dict) and dict_ok(value) and all_uses_unpack(node.id)
-        return False
-
-    def tracked_parameter(node, kind):
-        function = enclosing_function(node)
-        if (
-            not isinstance(function, FUNCTION_NODES)
-            or not isinstance(parents.get(function), ast.Module)
-            or function.decorator_list
-            or len(bindings.get(function.name, [])) != 1
-        ):
-            return False
-        arguments = function.args
-        if node.id not in [
-            arg.arg for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs
-        ]:
-            return False
-        for inner in ast.walk(function):
-            if isinstance(inner, ast.Name) and inner.id == node.id:
-                if isinstance(inner.ctx, ast.Store):
-                    return False
-        if kind == "opts" and not all_uses_unpack(node.id, function):
-            return False
-        constraints.append((function, node.id, kind))
-        return True
-
-    def shell_value_ok(node):
-        if false_constant(node):
-            return True
-        if isinstance(node, ast.Name):
-            value = once_value(node.id)
-            if value is not None and false_constant(value):
-                return True
-            return tracked_parameter(node, "shell")
-        return False
-
-    def opts_value_ok(node):
-        if isinstance(node, ast.Name):
-            value = once_value(node.id)
-            if isinstance(value, ast.Dict):
-                return dict_ok(value) and all_uses_unpack(node.id)
-            return tracked_parameter(node, "opts")
-        return dict_ok(node)
-
-    def call_argument(call, function, parameter):
-        for keyword in call.keywords:
-            if keyword.arg == parameter:
-                return keyword.value
-        arguments = function.args
-        positional = [arg.arg for arg in arguments.posonlyargs + arguments.args]
-        if parameter in positional:
-            index = positional.index(parameter)
-            if index < len(call.args):
-                return call.args[index]
-            offset = index - (len(positional) - len(arguments.defaults))
-            return arguments.defaults[offset] if offset >= 0 else None
-        names = [arg.arg for arg in arguments.kwonlyargs]
-        return arguments.kw_defaults[names.index(parameter)]
-
-    def constraints_hold():
-        for function, parameter, kind in constraints:
-            for node in ast.walk(tree):
-                if not (
-                    isinstance(node, ast.Name)
-                    and isinstance(node.ctx, ast.Load)
-                    and node.id == function.name
-                ):
-                    continue
-                call = parents.get(node)
-                if not (isinstance(call, ast.Call) and call.func is node):
-                    return False
-                if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
-                    keyword.arg is None for keyword in call.keywords
-                ):
-                    return False
-                value = call_argument(call, function, parameter)
-                if value is None:
-                    continue
-                if kind == "shell":
-                    ok = false_constant(value) or (
-                        isinstance(value, ast.Name)
-                        and once_value(value.id) is not None
-                        and false_constant(once_value(value.id))
-                    )
-                else:
-                    ok = (isinstance(value, ast.Dict) and dict_ok(value)) or (
-                        isinstance(value, ast.Name)
-                        and isinstance(once_value(value.id), ast.Dict)
-                        and dict_ok(once_value(value.id))
-                        and all_uses_unpack(value.id)
-                    )
-                if not ok:
-                    return False
-        return True
-
-    def is_call_func(node):
-        parent = parents.get(node)
-        return isinstance(parent, ast.Call) and parent.func is node
-
-    def escape_allowed(node):
-        parent = parents.get(node)
-        if isinstance(parent, ast.Attribute) and parent.value is node:
-            return True
-        if isinstance(parent, ast.Call) and parent.args and parent.args[0] is node:
-            names = resolve(parent.func, imports)
-            return bool(names) and all(name in {"getattr", "hasattr"} for name in names)
-        return False
-
-    def common(node):
-        for name in resolve(node, imports):
-            if name in DANGEROUS_CALLS or name.startswith(DANGEROUS_PREFIXES):
-                return DANGEROUS
-            bare = name.replace("builtins.", "", 1)
-            if bare in {"globals", "locals"}:
-                return UNCHECKABLE
-            if bare in REFLECTION_CALLS and not is_call_func(node):
-                return UNCHECKABLE
-            parts = name.split(".")
-            if (
-                len(parts) == 2
-                and parts[0] == "subprocess"
-                and parts[1] in SUBPROCESS_ATTRS
-                and not is_call_func(node)
-            ):
-                return UNCHECKABLE
-        return ""
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            if any(alias.name.split(".")[0] in UNCHECKABLE_MODULES for alias in node.names):
-                return UNCHECKABLE
-        elif isinstance(node, ast.ImportFrom):
-            top = (node.module or "").split(".")[0]
-            if node.level == 0 and top in UNCHECKABLE_MODULES:
-                return UNCHECKABLE
-            if top in SENSITIVE_MODULES and any(alias.name == "*" for alias in node.names):
-                return UNCHECKABLE
-        elif isinstance(node, ast.Name):
-            if not isinstance(node.ctx, ast.Load):
-                continue
-            if node.id in DANGEROUS_NAMES:
-                return UNCHECKABLE
-            if node.id in DANGEROUS_BARE and locally_bound(node):
-                continue
-            reason = common(node)
-            if reason:
-                return reason
-            if node.id in imports and any(
-                name in ESCAPE_MODULES for name in resolve(node, imports)
-            ):
-                if not escape_allowed(node):
-                    return UNCHECKABLE
-        elif isinstance(node, ast.Attribute):
-            if node.attr in DANGEROUS_ATTRS:
-                return UNCHECKABLE
-            reason = common(node)
-            if reason:
-                return reason
-        elif isinstance(node, ast.Call):
-            names = resolve(node.func, imports)
-            bares = {name.replace("builtins.", "", 1) for name in names}
-            if bares & REFLECTION_CALLS:
-                if len(node.args) < 2 or any(isinstance(a, ast.Starred) for a in node.args):
-                    return UNCHECKABLE
-                attribute = node.args[1]
-                if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
-                    return UNCHECKABLE
-                if attribute.value in DANGEROUS_ATTRS | DANGEROUS_BARE | DANGEROUS_NAMES:
-                    return DANGEROUS
-                targets = [
-                    name for name in resolve(node.args[0], imports) if sensitive_target(name)
-                ]
-                if targets and bares & {"setattr", "delattr"}:
-                    return DANGEROUS
-                if any(attr_name_dangerous(name, attribute.value) for name in targets):
-                    return DANGEROUS
-            if bares & {"vars"}:
-                if not node.args:
-                    return UNCHECKABLE
-                resolved = resolve(node.args[0], imports)
-                if any(sensitive_target(name) for name in resolved) or (
-                    isinstance(node.args[0], ast.Name) and node.args[0].id in imports
-                ):
-                    return DANGEROUS
-            if any(name in {"operator.attrgetter", "operator.methodcaller"} for name in names):
-                if "operator.methodcaller" in names:
-                    arguments = node.args[:1]
-                else:
-                    arguments = node.args
-                for argument in arguments:
-                    if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
-                        return UNCHECKABLE
-                    last = argument.value.split(".")[-1]
-                    if attr_name_dangerous("operator", last):
-                        return DANGEROUS
-            for keyword in node.keywords:
-                if keyword.arg == "shell":
-                    if not shell_value_ok(keyword.value):
-                        return DANGEROUS
-                elif keyword.arg is None:
-                    if isinstance(keyword.value, ast.Dict):
-                        if not dict_ok(keyword.value):
-                            return DANGEROUS
-                    elif any(name.startswith("subprocess.") for name in names):
-                        if not opts_value_ok(keyword.value):
-                            return DANGEROUS
-    return "" if constraints_hold() else DANGEROUS
 
 
 def markdown_table_row(line):
@@ -1317,16 +1112,12 @@ def check_r6(root, scripts):
             ):
                 findings.append(finding("R6", path, root, "dangerous shell operation"))
             continue
-        tree = python_tree(text)
-        if tree is None:
-            findings.append(finding("R6", path, root, "Python script does not parse"))
+        nodes, parents, problem = python_prepare(text)
+        if problem is not None:
+            findings.append(finding("R6", path, root, problem))
             continue
-        try:
-            reason = python_dangerous(tree)
-        except (RecursionError, CannotCheck):
-            reason = UNCHECKABLE
-        if reason:
-            findings.append(finding("R6", path, root, reason))
+        for message in python_r6_messages(nodes, parents):
+            findings.append(finding("R6", path, root, message))
     return findings
 
 
