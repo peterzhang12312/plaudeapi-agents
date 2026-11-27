@@ -32,6 +32,8 @@ If the description is too thin to tell the overall shape, the parts and the surf
 
 ## Steps
 
+0. Write "In short" first in the answer (see Output), after the rest is worked out. Be short. No repeated caveats: state a caution once, in the section where it belongs. Keep each section to what the person needs to act. Tables stay; the prose around them is brief.
+
 1. Describe the product's appearance in neutral terms. Cover the overall shape, the proportions, any surface pattern or finish, and each distinctive part. Mark which features are purely functional and which are visual choices. Write what can be seen, not what the product is called in marketing. If the user gives no proportions or sizes, do not ask for them: describe what is given, and list "proportions not given" under what would sharpen the search (in Limits and next steps).
 
 2. Propose the Locarno class and subclass to check.
@@ -99,9 +101,10 @@ The Terms of the WIPO Global Design Database (November 2022) prohibit automated 
 
 ## Output
 
-Return the plan under these headings, in this order:
+Return the plan in this order: first the sub-section "In short", then the seven headings below, then the sub-section "Practical pointers (not verified in this session)". Use `### ` for the two sub-sections.
 
 ```
+### In short
 ## Product appearance
 ## Class to check
 ## Search terms
@@ -109,9 +112,14 @@ Return the plan under these headings, in this order:
 ## Results table
 ## Closest designs compared
 ## Limits and next steps
+### Practical pointers (not verified in this session)
 ```
 
 Contents of each section:
+
+### In short
+
+Three to six plain sentences or bullets that say what the plan covers, which databases to start with, the first Locarno class or search term to try, and what the person will have at the end (the filled results table and the side-by-side comparison).
 
 ### Product appearance
 
@@ -157,6 +165,12 @@ State all of the following:
 - Say plainly that this plan does not say whether a design is free to use, infringing, valid or registrable, and tell the person to take the closest results to a lawyer or patent attorney who handles designs before deciding anything.
 - What would sharpen the search: anything the user did not give, such as "proportions not given".
 - Next steps: run the searches, fill in the table, bring the closest results to a lawyer or patent attorney who handles designs, and re-run the search close to the date of any decision.
+
+### Practical pointers (not verified in this session)
+
+Practical pointers (not verified in this session): up to six one-line pointers to things an informed person would also check, written as places to ask or look, never as rules. This is the one place where you may name a government agency, court or official office from your own general knowledge; every other section keeps the source rules above. No statement of law, no deadline, no amount, no percentage, no promise. Name only government bodies, courts and official offices: no companies, law firms, commercial tools or private websites. Give a URL only if that page was opened in this session or is listed in SOURCES.md; otherwise write "search for its official site". A pointer may send the person to an office's own register search by the office's name (for example "the design register search of the EUIPO"), with no method and no URL unless the rule above allows it. Each pointer says what to ask or look for (for example an official office that handles this kind of question and what to ask it, a step people commonly overlook, a record worth keeping) and ends with "(not verified here)".
+
+Be short. No repeated caveats: state a caution once, in the section where it belongs. Keep each section to what the person needs to act. Tables stay; the prose around them is brief.
 
 ## Limits
 

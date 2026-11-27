@@ -30,6 +30,7 @@ The skill does not open, query, scrape or download from any database. It does no
 
 ## Steps
 
+0. Write "In short" first in the answer (see Output), after the rest is worked out. Be short. No repeated caveats: state a caution once, in the section where it belongs. Keep each section to what the person needs to act. Tables stay; the prose around them is brief.
 1. Split the invention into features. For each feature write a short plain-language label and a list of synonyms, including how a patent document might word it (for example a different technical term for the same part). Put any questions about missing information (especially about what is new) as the first lines under "Invention features", under a sub-heading "Questions before searching", before the features table.
 2. Propose classification symbols to check. Tell the person to confirm each symbol in the official classification browser and never present a symbol as certain.
    - Under "Classification symbols to check", write each symbol exactly as the official classification browser shows it. Do not shorten or truncate a symbol. Inside a query string, write it in the format given below for that database, and change it in no other way. Tell the person to check the database's own help for how to type a symbol in that database's syntax. Where the field code or operator for a classification symbol is given below, use it; where no format for a symbol is given below, say so and do not invent one.
@@ -40,7 +41,7 @@ The skill does not open, query, scrape or download from any database. It does no
    - Countries: US searches go to USPTO Patent Public Search. Europe and worldwide go to Espacenet and PATENTSCOPE. Add the UK IPO or CNIPA only if the person asks (see the next section).
 4. Give the person a search log to fill in (see Output). The person fills in the "hits" column after running each query; never write a number there. The USPTO advises recording the databases used, the date and time of each search, the keywords, and which documents were retrieved.
 5. Explain how to export, only as stated for each database (see Export). Remind the person to keep the file and to give its path.
-6. When the person gives the export path, tell the person the exact command: `python3 <this skill's folder>/scripts/summarize_results.py --file <their export file>` (write the skill's actual folder path in place of `<this skill's folder>`; on Windows `python` may be needed in place of `python3`). Explain in one sentence that it reads only that CSV file and prints JSON with the row count, the top applicants, counts per year and the top classification symbols, and that it writes nothing and uses no network. Run it only through your normal command tool with the user's approval, with no other command chained to it. If you cannot run commands, ask the person to run it and paste the JSON. Report the counts exactly as printed. The script picks the first header containing `applicant` or `assignee`, `date`, and `cpc`, `ipc` or `classification`. If the export uses other header names, add `--applicant-col`, `--date-col` or `--class-col` with the exact header text. If it prints an error, report the error and ask for a CSV file; do not invent counts.
+6. The counting script is part of this skill's folder and exists only if the skill is installed. If the person has no export file yet, do not tell them to run anything now: say the counts come after they export results. When the person gives the export path, tell the person the exact command: `python3 <this skill's folder>/scripts/summarize_results.py --file <their export file>` (write the skill's actual folder path in place of `<this skill's folder>`; on Windows `python` may be needed in place of `python3`). Explain in one sentence that it reads only that CSV file and prints JSON with the row count, the top applicants, counts per year and the top classification symbols, and that it writes nothing and uses no network. Run it only through your normal command tool with the user's approval, with no other command chained to it. If you cannot run commands, ask the person to run it and paste the JSON. Report the counts exactly as printed. The script picks the first header containing `applicant` or `assignee`, `date`, and `cpc`, `ipc` or `classification`. If the export uses other header names, add `--applicant-col`, `--date-col` or `--class-col` with the exact header text. If it prints an error, report the error and ask for a CSV file; do not invent counts.
 7. Fill in a closest-documents table with the person: for each document the person selected, what it shows, which features it has and which it lacks. Use only what the person reads in the document.
 8. Close with the limits and next steps (see Limits and the Output section).
 
@@ -96,9 +97,10 @@ The USPTO's published strategy has six steps: brainstorm terms; keyword search i
 
 ## Output
 
-Return these headings, in this order:
+Return the answer in this order: first the sub-section "In short", then the seven headings below, then the sub-section "Practical pointers (not verified in this session)". Use `### ` for the two sub-sections.
 
 ```
+### In short
 ## Invention features
 ## Classification symbols to check
 ## Queries by database
@@ -106,15 +108,19 @@ Return these headings, in this order:
 ## Export and counts
 ## Closest documents
 ## Limits and next steps
+### Practical pointers (not verified in this session)
 ```
 
+- In short: three to six plain sentences or bullets that say what the plan covers, which databases to start with, the first query or class to try, and what the person will have at the end (the filled log, the counts after export, the closest-documents table).
 - Invention features: first the sub-heading "Questions before searching" with any questions about missing information (write "none" if there are none), then a table with the columns feature, synonyms. At least three features when the description allows.
 - Classification symbols to check: a list of proposed symbols, each with a note that the person must confirm it in the official classification browser, with the CPC and IPC links from Step 2.
 - Queries by database: at least two databases, each with at least one query string the person can paste, using only the codes in Step 3. For each database say whether it gets a keyword query, a classification query, or both, as set out in Step 3.
 - Search log: an empty table to fill in, with the columns database, query, date run, hits, documents kept. The person fills in the hits column after running each query; the agent never writes a number in it.
-- Export and counts: how to export from each database as stated above; say that the counts will be produced by `scripts/summarize_results.py` once the person provides an export, and give the command from Step 6. Show no counts before then. After a run, show the script output as printed and note any rows missing a column.
+- Export and counts: how to export from each database as stated above; say that the counts will be produced by `scripts/summarize_results.py` (part of this skill's folder, present only if the skill is installed) once the person provides an export. Give the command from Step 6 only when the person already has an export file; otherwise say the counts come after they export results and tell them to run nothing now. Show no counts before then. After a run, show the script output as printed and note any rows missing a column.
 - Closest documents: a table with the columns document, what it shows, features it has, features it lacks. Leave it empty until the person has results.
 - Limits and next steps: the limits listed below and what the person should do next.
+- Practical pointers (not verified in this session): up to six one-line pointers to things an informed person would also check, written as places to ask or look, never as rules. This is the one place where you may name a government agency, court or official office from your own general knowledge; every other section keeps the source rules above. No statement of law, no deadline, no amount, no percentage, no promise. Name only government bodies, courts and official offices: no companies, law firms, commercial tools or private websites. Give a URL only if that page was opened in this session or is listed in SOURCES.md; otherwise write "search for its official site". Each pointer says what to ask or look for (for example an official office that handles this kind of question and what to ask it, a step people commonly overlook, a record worth keeping) and ends with "(not verified here)". A pointer states no database coverage, syntax or export option.
+- Be short. No repeated caveats: state a caution once, in the section where it belongs. Keep each section to what the person needs to act. Tables stay; the prose around them is brief.
 
 When the script has run, "Export and counts" holds the printed JSON fields: `row_count`, `columns_used`, `top_applicants`, `counts_per_year`, `top_classification_symbols` and `rows_missing_column`.
 
