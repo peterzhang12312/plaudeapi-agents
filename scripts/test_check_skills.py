@@ -483,11 +483,10 @@ class SkillCheckerTests(unittest.TestCase):
         self._write(".git", "gitdir: x\n")
         self._assert_pass()
 
-    def test_re_compile_call_fails_r6(self):
+    def test_re_compile_call_passes(self):
         path = "skills/local-script/scripts/format_text.py"
         self._write(path, self._read(path) + "\npattern = re.compile(r'x')\n")
-        result = self._assert_rules({"R6"})
-        self.assertIn("banned attribute compile at line", result.stdout)
+        self._assert_pass()
 
     # ---- hardening tests (code review findings F-01 to F-13) ----
 
@@ -1366,7 +1365,7 @@ class SkillCheckerTests(unittest.TestCase):
         }
         for label, text in cases.items():
             with self.subTest(label):
-                if label == "getattr own object":
+                if label in ("getattr own object", "re compile"):
                     self._set_script(text)
                     self._assert_pass()
                 else:
@@ -1612,10 +1611,7 @@ class SkillCheckerTests(unittest.TestCase):
             },
         )
 
-    @unittest.expectedFailure
-    def test_r301_frame_attribute_fails_r6_spec_gap(self):
-        # Spec S3 item 4 does not ban generator, coroutine or frame attributes
-        # (gi_frame, f_globals, f_back, tb_frame). This old input still passes.
+    def test_r301_frame_attribute_fails_r6(self):
         self._assert_py_fails("x = gen.gi_frame\n")
 
     def test_r301_wrapped_dangerous_callables_fail_r6(self):
@@ -1677,7 +1673,7 @@ class SkillCheckerTests(unittest.TestCase):
             "literal getattr": "import os\nn = getattr(os, 'cpu_count', None)\n",
             "string method": "print('a'.upper())\n",
         }
-        passing = {"csv counting", "sys exit"}
+        passing = {"csv counting", "sys exit", "string method"}
         for label, text in cases.items():
             with self.subTest(label):
                 if label in passing:
@@ -1909,11 +1905,7 @@ class SkillCheckerTests(unittest.TestCase):
         return check_skills.python_r6_messages(nodes, parents)
 
     # PASS cases
-    @unittest.expectedFailure
     def test_s3_pass_real_patent_script(self):
-        # Spec S3 items 4 (compile, help) and 10 (a call on a string literal)
-        # reject this real script: lines 16, 17, 21, 133 to 136. Remove the
-        # decorator when the spec changes. The script is not edited.
         real = (
             Path(__file__).resolve().parent.parent
             / "skills/patent-search-planner/scripts/summarize_results.py"
@@ -2112,31 +2104,66 @@ class SkillCheckerTests(unittest.TestCase):
 
     def test_s3_item04_every_banned_name_fails_in_every_form(self):
         self.assertEqual(len(self.SPEC_BANNED), 45)
+        bare_only = {"exit", "quit", "help", "input"}
+        frame = (
+            "gi_frame gi_code cr_frame ag_frame f_globals f_locals f_builtins f_back "
+            "f_code tb_frame tb_next func_globals co_code co_consts"
+        ).split()
         for name in self.SPEC_BANNED:
-            for form in (
-                f"{name}\n",
-                f"x.{name}\n",
-                f"f({name}=1)\n",
-                f"getattr(x, '{name}')\n",
-                f"hasattr(x, '{name}')\n",
-            ):
+            forms = [f"{name}\n"]
+            if name not in bare_only:
+                forms += [
+                    f"x.{name}\n",
+                    f"getattr(x, '{name}')\n",
+                    f"hasattr(x, '{name}')\n",
+                ]
+            for form in forms:
                 with self.subTest(form):
                     self.assertTrue(self._py_messages(form), form)
+        for name in frame:
+            for form in (f"x.{name}\n", f"getattr(x, '{name}')\n", f"hasattr(x, '{name}')\n"):
+                with self.subTest(form):
+                    self.assertTrue(self._py_messages(form), form)
+        for name in self.SPEC_BANNED + frame:
+            with self.subTest("keyword " + name):
+                self.assertFalse(self._py_messages(f"f({name}=1)\n"))
 
     def test_s3_item04_banned_names_in_full_runs(self):
         for label, text, message in (
             ("bare exit", "exit()\n", "banned name exit at line 1"),
+            ("bare input", "x = input\n", "banned name input at line 1"),
             ("attribute", "x.system('id')\n", "banned attribute system at line 1"),
-            ("keyword", "f(input=1)\n", "banned keyword name input at line 1"),
             ("getattr string", "getattr(a, 'kill')\n", "banned name kill in getattr at line 1"),
             ("environ on a name", "x = y.environ\n", "banned attribute environ at line 1"),
+            ("frame attribute", "x = gen.gi_frame\n", "banned attribute gi_frame at line 1"),
         ):
             with self.subTest(label):
                 self._assert_script(text, {"R6"}, message)
 
-    def test_s3_item04_sys_exit_is_the_one_exception(self):
-        self._passes("import sys\nsys.exit(0)\n")
-        self._assert_script("import sys as s\ns.exit(0)\nx.exit()\n", {"R6"}, "banned attribute exit at line 3")
+    def test_s3_item04_sys_exit_and_bare_only_attributes_pass(self):
+        self._passes("import sys\nsys.exit(0)\nx = y.exit\nz = w.help\n")
+
+    def test_s3_item04_keyword_names_are_outside_the_ban(self):
+        self._passes(
+            "import argparse\n"
+            "parser = argparse.ArgumentParser(description='d')\n"
+            "parser.add_argument('--file', help='a file')\n"
+            "f(input=1, system=2, eval=3)\n"
+        )
+
+    def test_s3_item04_compile_only_as_re_compile(self):
+        self._passes("import re\nx = re.compile('a')\n")
+        self._passes("import re as r\nx = r.compile('a')\n")
+        self._passes("from re import compile\nx = compile('a')\n")
+        for label, text in {
+            "bare": "compile('1', 'x', 'exec')\n",
+            "other attribute": "x = a.compile('a')\n",
+            "other module": "import json\nx = json.compile('a')\n",
+            "from other": "from json import compile\n",
+            "getattr string": "getattr(re, 'compile')\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R6"}, "compile")
 
     # item 5
     def test_s3_item05_dunder_access_fails_r6(self):
@@ -2289,10 +2316,25 @@ class SkillCheckerTests(unittest.TestCase):
             "lambda": "(lambda: 1)()\n",
             "call result": "f()()\n",
             "subscript": "f[0](1)\n",
-            "string literal method": "x = ', '.join(y)\n",
+            "binary operation method": "x = (a + b).strip()\n",
         }.items():
             with self.subTest(label):
                 self._assert_script(text, {"R6"}, "call of this kind of expression cannot be checked statically")
+
+    def test_s3_item10_methods_on_literals_pass(self):
+        self._passes(
+            "parts = ['a']\n"
+            "a = ' '.join(parts)\n"
+            "b = '{}'.format(1)\n"
+            "c = [1, 2].index(1)\n"
+            "d = (1, 2).count(1)\n"
+            "e = {1}.union({2})\n"
+            "f = {'a': 1}.get('a')\n"
+            "g = b'x'.decode('ascii')\n"
+            "h = f'{a}'.upper()\n"
+        )
+        self._assert_script("x = 'a'.__class__()\n", {"R6"}, "dunder attribute __class__")
+        self._assert_script("x = 'a'.system()\n", {"R6"}, "banned attribute system")
 
     def test_s3_item10_known_callables_pass(self):
         self._passes(
@@ -2314,7 +2356,7 @@ class SkillCheckerTests(unittest.TestCase):
         }.items():
             with self.subTest(label):
                 self._assert_script(text, {"R6"}, "cannot be checked statically")
-        self._assert_script("f(**{'system': 1})\n", {"R6"}, "banned name system as a ** key")
+        self._passes("f(**{'system': 1})\n")
         self._passes("f(**{'a': 1})\nf(**opts)\nf(*args)\nf(*args, **opts)\n")
 
     # item 12
@@ -2347,6 +2389,19 @@ class SkillCheckerTests(unittest.TestCase):
             "@dataclass\n"
             "class D:\n    n: int\n\n\n"
             "class E(D):\n    def m(self):\n        return super().m()\n"
+        )
+
+    def test_s3_item12_builtin_decorators_pass(self):
+        self._passes(
+            "class A:\n"
+            "    @property\n"
+            "    def x(self):\n        return 1\n\n"
+            "    @x.setter\n"
+            "    def x(self, value):\n        pass\n\n"
+            "    @staticmethod\n"
+            "    def s():\n        return 1\n\n"
+            "    @classmethod\n"
+            "    def c(cls):\n        return 1\n"
         )
 
     # item 13

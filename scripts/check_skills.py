@@ -754,6 +754,15 @@ PY_BANNED = frozenset(
         "mkdir touch urlopen socket connect"
     ).split()
 )
+PY_BARE_ONLY = frozenset({"exit", "quit", "help", "input"})
+PY_FRAME_NAMES = frozenset(
+    (
+        "gi_frame gi_code cr_frame ag_frame f_globals f_locals f_builtins f_back "
+        "f_code tb_frame tb_next func_globals co_code co_consts"
+    ).split()
+)
+PY_BANNED_ATTR = (PY_BANNED - PY_BARE_ONLY - {"compile"}) | PY_FRAME_NAMES
+PY_BUILTIN_DECORATORS = frozenset({"property", "staticmethod", "classmethod"})
 PY_DUNDER_NAMES = frozenset({"__name__", "__file__", "__doc__"})
 PY_METHOD_DUNDERS = frozenset(
     (
@@ -908,7 +917,16 @@ def python_r6_messages(nodes, parents):
         func = node.func
         if not (
             isinstance(func, ast.Name)
-            or (isinstance(func, ast.Attribute) and isinstance(base_of(func), (ast.Name, ast.Call, ast.Subscript)))
+            or (
+                isinstance(func, ast.Attribute)
+                and isinstance(
+                    base_of(func),
+                    (
+                        ast.Name, ast.Call, ast.Subscript, ast.Constant, ast.JoinedStr,
+                        ast.List, ast.Tuple, ast.Set, ast.Dict,
+                    ),
+                )
+            )
         ):
             unchecked(node, "call of this kind of expression")
         fname = func.id if isinstance(func, ast.Name) else None
@@ -919,7 +937,7 @@ def python_r6_messages(nodes, parents):
                 unchecked(node, f"{fname} with a non-literal attribute name")
             else:
                 value = args[1].value
-                if value in PY_BANNED:
+                if value in PY_BANNED_ATTR or value == "compile":
                     add(node, f"banned name {value} in {fname}")
                 elif is_dunder(value):
                     add(node, f"dunder name {value} in {fname}")
@@ -941,6 +959,8 @@ def python_r6_messages(nodes, parents):
         if not isinstance(base, ast.Name):
             unchecked(decorator, "decorator expression")
             return
+        if isinstance(target, ast.Name) and target.id in PY_BUILTIN_DECORATORS:
+            return
         source = modules.get(base.id) if isinstance(target, ast.Attribute) else from_names.get(base.id)
         if source not in ("functools", "dataclasses") and base.id not in defined:
             add(decorator, f"decorator {base.id} is not allowed")
@@ -950,7 +970,7 @@ def python_r6_messages(nodes, parents):
         if isinstance(node, ast.Name):
             name = node.id
             is_func = isinstance(parent, ast.Call) and parent.func is node
-            if name in PY_BANNED:
+            if name in PY_BANNED and not (name == "compile" and from_names.get(name) == "re"):
                 add(node, f"banned name {name}")
             elif is_dunder(name) and name not in PY_DUNDER_NAMES:
                 add(node, f"dunder name {name}")
@@ -965,7 +985,7 @@ def python_r6_messages(nodes, parents):
             attr, real = node.attr, None
             if isinstance(node.value, ast.Name):
                 real = modules.get(node.value.id)
-            if attr in PY_BANNED and not (attr == "exit" and real == "sys"):
+            if (attr in PY_BANNED_ATTR or attr == "compile") and not (attr == "compile" and real == "re"):
                 add(node, f"banned attribute {attr}")
             elif is_dunder(attr):
                 add(node, f"dunder attribute {attr}")
@@ -983,17 +1003,13 @@ def python_r6_messages(nodes, parents):
         elif isinstance(node, ast.Call):
             check_call(node)
         elif isinstance(node, ast.keyword):
-            if node.arg in PY_BANNED:
-                add(node, f"banned keyword name {node.arg}")
-            elif node.arg is None:
+            if node.arg is None:
                 value = node.value
                 if isinstance(value, ast.Dict):
                     for key in value.keys:
                         if not is_string(key):
                             unchecked(node, "** of a dict with a key that is not a string literal")
                             break
-                        if key.value in PY_BANNED:
-                            add(node, f"banned name {key.value} as a ** key")
                 elif not isinstance(value, ast.Name):
                     unchecked(node, "** of this expression")
         elif isinstance(node, ast.Subscript):
@@ -1002,7 +1018,10 @@ def python_r6_messages(nodes, parents):
                 add(node, f"dunder key {key.value}")
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name in PY_BANNED or is_dunder(alias.name):
+                banned = alias.name in PY_BANNED_ATTR or (
+                    alias.name == "compile" and not (node.module == "re" and node.level == 0)
+                )
+                if banned or is_dunder(alias.name):
                     add(node, f"banned name {alias.name} imported")
                 if node.module == "sys" and node.level == 0:
                     if alias.name != "*" and alias.name not in PY_SYS_OK:
