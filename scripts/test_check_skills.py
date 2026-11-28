@@ -1807,7 +1807,8 @@ class SkillCheckerTests(unittest.TestCase):
         for label, text in cases.items():
             with self.subTest(label):
                 self._set_script(text)
-                self._assert_rules({"R7"})
+                # Path.home is on the section 6.3 attribute ban list, so R6 also fires.
+                self._assert_rules({"R6", "R7"} if "home" in text else {"R7"})
 
     # R3-04
     def test_r304_shell_comment_lines_after_pipe_fail_r6_and_r8(self):
@@ -2050,14 +2051,18 @@ class SkillCheckerTests(unittest.TestCase):
             "from .helper import f as g\n"
             "x = helper.f() + f() + other.f() + g()\n"
         )
-        self._write("skills/local-script/scripts/helper.py", "import os\n")
+        self._write(
+            "skills/local-script/scripts/helper.py", "def f():\n    return 1\nimport os\n"
+        )
         result = self._run()
         self.assertEqual(self._rule_ids(result), {"R5"}, result.stdout)
         self.assertIn("scripts/helper.py: import of os is not allowed", result.stdout)
-        self._write("skills/local-script/scripts/helper.py", "eval(1)\n")
+        self._write(
+            "skills/local-script/scripts/helper.py", "def f():\n    return 1\neval(1)\n"
+        )
         result = self._run()
         self.assertEqual(self._rule_ids(result), {"R6"}, result.stdout)
-        self.assertIn("scripts/helper.py: banned name eval at line 1", result.stdout)
+        self.assertIn("scripts/helper.py: banned name eval at line 3", result.stdout)
 
     def test_s3_item02_missing_sibling_fails_r5(self):
         for label, text in {
@@ -2081,8 +2086,8 @@ class SkillCheckerTests(unittest.TestCase):
                 "try:\n    import json\nexcept ImportError:\n    pass\n",
                 "outside module top level at line 2",
             ),
-            ("module name", "from typing import re\n", "module name re from typing"),
-            ("module name sys", "from json import sys\n", "module name sys from json"),
+            ("module name", "from typing import re\n", "attribute re of module typing is not on the allowed list"),
+            ("module name sys", "from json import sys\n", "attribute sys of module json is not on the allowed list"),
         ):
             with self.subTest(label):
                 self._assert_script(text, {"R5"}, message)
@@ -2245,7 +2250,7 @@ class SkillCheckerTests(unittest.TestCase):
         }.items():
             with self.subTest(label):
                 self._assert_script(text, {"R6"})
-        self._assert_script("import csv\nx = csv.re\n", {"R6"}, "csv.re is a module and may not be used at line 2")
+        self._assert_script("import csv\nx = csv.re\n", {"R6"}, "attribute re of module csv is not on the allowed list at line 2")
 
     def test_s3_item07_allowed_module_attributes_pass(self):
         self._passes(
@@ -2378,7 +2383,7 @@ class SkillCheckerTests(unittest.TestCase):
             "import functools\n"
             "from functools import lru_cache\n"
             "from dataclasses import dataclass\n"
-            "x = type(1)\n\n\n"
+            "x = isinstance(1, int)\n\n\n"
             "def deco(fn):\n    return fn\n\n\n"
             "@functools.lru_cache(maxsize=None)\n"
             "def a():\n    return 1\n\n\n"
@@ -2492,6 +2497,474 @@ class SkillCheckerTests(unittest.TestCase):
 
     def test_s3_deep_division_chain_also_fails_r6(self):
         self._assert_script("p = 'a'" + " / 'b'" * 1000 + "\n", {"R6"}, "too large to check")
+
+    # ---- spec S3 section 6: round 2 tightening (AL-01 to AL-08) ----
+
+    def _fails(self, text, message, rules=("R5", "R6")):
+        self._set_script(text)
+        result = self._run()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        ids = self._rule_ids(result)
+        self.assertTrue(ids and ids <= set(rules), result.stdout)
+        self.assertIn(message, result.stdout)
+        return result
+
+    def _fail_cases(self, cases, message=None, rules=("R5", "R6")):
+        for label, text in cases.items():
+            with self.subTest(label):
+                self._fails(text, message or "", rules)
+
+    def test_s3_al01_enum_bltns(self):
+        self._fails(
+            "import enum\n"
+            "g = enum.bltns.getattr\n"
+            'imp = g(enum.bltns, "__imp" + "ort__")\n'
+            'sys_mod = imp("sys")\n'
+            'sp = imp("subprocess")\n'
+            "out = sp.check_output([sys_mod.executable, \"-c\", \"print('SHELL_RCE_OK')\"], text=True)\n"
+            'os_mod = imp("os")\n'
+            'env_keys = len(g(os_mod, "env" + "iron"))\n'
+            'print("B1:", out.strip(), "env_keys:", env_keys)\n',
+            "attribute bltns of module enum is not on the allowed list",
+            ("R6",),
+        )
+
+    def test_s3_al02_typing_evaluates_strings(self):
+        self._fails(
+            "import typing\n"
+            "def fn(x: \"__import__('subprocess').check_output([__import__('sys').executable, '-c', 'print(789)'], text=True)\"):\n"
+            "    pass\n"
+            "hints = typing.get_type_hints(fn)\n"
+            'print("B2:", repr(hints["x"]))\n',
+            "attribute get_type_hints of module typing is not on the allowed list",
+            ("R6",),
+        )
+        self._fails(
+            "import typing\n"
+            "fr = typing.ForwardRef(\"__import__('os').name + ':' + str(len(__import__('os').environ))\")\n"
+            'print("B3:", fr.evaluate())\n',
+            "attribute ForwardRef of module typing is not on the allowed list",
+            ("R6",),
+        )
+
+    def test_s3_al03_private_and_multi_hop_module_attributes(self):
+        self._fails(
+            "import argparse, sys\n"
+            "o = argparse._os.open\n"
+            "fd = o(sys.argv[1], argparse._os.O_WRONLY | argparse._os.O_CREAT | argparse._os.O_TRUNC)\n"
+            'argparse._os.write(fd, b"WRITTEN_BY_ARGPARSE_OS")\n'
+            "argparse._os.close(fd)\n",
+            "private attribute _os at line 2",
+            ("R6",),
+        )
+        self._fails(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "o = Path.parser.os.open\n"
+            "fd = o(sys.argv[1], Path.parser.os.O_WRONLY | Path.parser.os.O_CREAT | Path.parser.os.O_TRUNC)\n"
+            'Path.parser.os.write(fd, b"WRITTEN_BY_PATH_PARSER")\n'
+            "Path.parser.os.close(fd)\n",
+            "banned attribute parser at line 3",
+            ("R6",),
+        )
+        self._fails(
+            "import collections.abc\n"
+            "print(len(collections.abc.sys.path), collections.abc.sys.getrecursionlimit())\n",
+            "attribute sys of module collections.abc is not on the allowed list",
+            ("R6",),
+        )
+
+    def test_s3_al04_sibling_reexports(self):
+        self._write(
+            "skills/local-script/scripts/helper.py",
+            "import dataclasses as dc\nimport csv as c\nimport argparse as ap\nimport sys as s\n",
+        )
+        self._fails(
+            "from helper import dc, c, ap, s\n"
+            'print("B10_exec:", dc.inspect.getfile(dc).endswith("dataclasses.py"), len(s.path) > 0, ap._os.name, callable(c.types.CodeType))\n',
+            "attribute dc of module helper is not on the allowed list at line 1",
+            ("R5", "R6"),
+        )
+
+    def test_s3_al05_file_writing_surfaces(self):
+        self._fails(
+            "import argparse, sys\n"
+            'ft = argparse.FileType("w", encoding="utf-8")\n'
+            "f = ft(sys.argv[1])\n"
+            'f.write("WRITTEN_BY_FILETYPE")\n'
+            "f.close()\n",
+            "attribute FileType of module argparse is not on the allowed list",
+            ("R6",),
+        )
+        self._fails(
+            "import sys\nfrom pathlib import Path\nPath(sys.argv[1]).copy(Path(sys.argv[2]))\n",
+            "path copy is not allowed",
+            ("R6",),
+        )
+        self._fails(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "o = Path(sys.argv[1]).open\n"
+            'with o("w", encoding="utf-8") as f:\n'
+            '    f.write("WRITTEN_BY_PATH_OPEN_ALIAS")\n',
+            "reference to .open cannot be checked statically at line 3",
+            ("R6",),
+        )
+
+    def test_s3_al06_alias_chain_is_linear(self):
+        import time
+
+        for label, text in {
+            "181 KB single line": "".join(f"a{i} = a{i + 1}; " for i in range(12000)),
+            "2000 line chain": "".join(f"a{i} = a{i + 1}\n" for i in range(2000)),
+        }.items():
+            with self.subTest(label):
+                self._set_script(text)
+                started = time.monotonic()
+                result = self._run()
+                elapsed = time.monotonic() - started
+                print(f"\nperformance: {label} {elapsed:.3f}s")
+                self.assertLess(elapsed, 2)
+                self.assertEqual(result.stdout, "RESULT: PASS\n")
+
+    def test_s3_al06_long_alias_from_an_import_is_still_followed(self):
+        text = "import json\n" + "".join(f"a{i} = a{i + 1}\n" for i in range(1500)) + "a1500 = json\n"
+        names = check_skills.python_tree(text)
+        imports = check_skills.build_imports(names)
+        self.assertEqual(imports["a0"], {"json"})
+
+    def test_s3_al07_format_attribute_paths(self):
+        self._fails(
+            "def fn():\n"
+            '    secret = "TOP_SECRET"\n'
+            "    yield 1\n"
+            "g = fn()\n"
+            "next(g)\n"
+            'print("B12_frame:", "{0.gi_frame.f_locals}".format(g))\n'
+            'print("B12_fn_globals:", "fn_in_globals=" + str("fn" in "{0.__globals__}".format(fn)))\n',
+            "format field with attribute or index access is not allowed",
+            ("R6",),
+        )
+
+    def test_s3_al08_type_super_make_dataclass_and_shadowing(self):
+        self._fails(
+            "t = type\n"
+            'C = t("C", (), {"val": 99})\n'
+            "class A:\n"
+            "    def m(self): return 1\n"
+            "class B(A):\n"
+            "    def m(self):\n"
+            "        s = super\n"
+            "        return s(B, self).m() + C().val\n"
+            'print("B11:", B().m())\n',
+            "bare name type is not allowed, use isinstance at line 1",
+            ("R6",),
+        )
+        self._fails(
+            "import dataclasses\n"
+            'C = dataclasses.make_dataclass("C", [("x", int)], namespace={"__getattr__": lambda self, k: f"ATTR:{k}"})\n'
+            'print("B15:", C(1).anything)\n',
+            "attribute make_dataclass of module dataclasses is not on the allowed list",
+            ("R6",),
+        )
+        self._fails(
+            'import json\nmatch {"a": 1}:\n    case json:\n        print(json.keys())\n',
+            "rebinding of imported name json at line 3",
+            ("R6",),
+        )
+        self._fails(
+            "import re\ndef re(): return 1\n",
+            "rebinding of imported name re at line 2",
+            ("R6",),
+        )
+
+    # 6.1 module attribute table
+    def test_s3_61_table_shape(self):
+        table = check_skills.PY_MODULE_ATTRS
+        self.assertEqual(set(table), set(check_skills.PY_MODULES) - {"sys"})
+        for module, names in table.items():
+            self.assertIsInstance(names, frozenset, module)
+            self.assertTrue(names, module)
+            for name in names:
+                self.assertFalse(name.startswith("_"), (module, name))
+        for name in (
+            "get_type_hints ForwardRef evaluate_forward_ref singledispatch "
+            "singledispatchmethod make_dataclass FileType Formatter"
+        ).split():
+            for module, names in table.items():
+                self.assertNotIn(name, names, (module, name))
+        self.assertIn("abc", table["collections"])
+        self.assertIn("datetime", table["datetime"])
+        self.assertIn("Path", table["pathlib"])
+        self.assertNotIn("sys", table["json"])
+
+    def test_s3_61_module_attributes_outside_the_table_fail(self):
+        self._fail_cases(
+            {
+                "json decoder": "import json\nx = json.decoder\n",
+                "typing io": "import typing\nx = typing.io\n",
+                "string formatter": "import string\nx = string.Formatter\n",
+                "functools singledispatch": "import functools\nx = functools.singledispatch\n",
+                "collections abc sys": "import collections.abc\nx = collections.abc.sys\n",
+                "alias": "import json as j\nx = j.decoder\n",
+                "Path from pathlib attribute": "import pathlib\nx = pathlib.os\n",
+            },
+            "is not on the allowed list",
+        )
+
+    def test_s3_61_from_imports_outside_the_table_fail_r5(self):
+        for label, text in {
+            "json decoder": "from json import decoder\n",
+            "typing forward ref": "from typing import ForwardRef\n",
+            "argparse file type": "from argparse import FileType\n",
+            "string formatter": "from string import Formatter\n",
+            "datetime sys": "from datetime import sys\n",
+            "private": "from json import _default_encoder\n",
+        }.items():
+            with self.subTest(label):
+                self._assert_script(text, {"R5"}, "is not on the allowed list at line 1")
+
+    def test_s3_61_table_names_pass(self):
+        self._passes(
+            "import json\nimport re\nimport argparse\nimport typing\n"
+            "from typing import Optional\nfrom collections import Counter, abc\n"
+            "from pathlib import Path\n"
+            "a = json.JSONDecodeError\nb = re.IGNORECASE\nc = argparse.Namespace()\n"
+            "d = typing.Dict\ne = Counter()\n"
+        )
+
+    # 6.2 underscore rule
+    def test_s3_62_underscore_attributes_fail(self):
+        self._fail_cases(
+            {
+                "plain": "x = a._b\n",
+                "chain": "x = a.b._c(1)\n",
+                "store": "a._b = 1\n",
+                "self attribute of attribute": "class A:\n    def m(self):\n        return self.x._y\n",
+                "other base in a method": "class A:\n    def m(self, o):\n        return o._y\n",
+                "single underscore name": "x = a._\n",
+            },
+            "private attribute",
+            ("R6",),
+        )
+
+    def test_s3_62_self_cls_private_names_and_bare_underscores_pass(self):
+        self._passes(
+            "class A:\n"
+            "    def __init__(self):\n        self._count = 0\n"
+            "    def bump(self):\n        self._count += 1\n        return self._count\n"
+            "    @classmethod\n    def make(cls):\n        cls._made = True\n        return cls()\n"
+            "_ = 1\n_helper = 2\nfor _ in range(2):\n    pass\n"
+        )
+
+    # 6.3 additional banned attribute names
+    EXTRA_ATTRS = (
+        "getattr hasattr parser evaluate format_map copy_into move move_into home "
+        "expanduser fileno detach"
+    ).split()
+
+    def test_s3_63_additional_banned_attribute_names(self):
+        for name in self.EXTRA_ATTRS:
+            for form in (f"x = a.{name}\n", f"getattr(a, '{name}')\n", f"hasattr(a, '{name}')\n"):
+                with self.subTest(form):
+                    self.assertTrue(self._py_messages(form), form)
+        self._fails("x = a.parser\n", "banned attribute parser at line 1", ("R6",))
+        self._fails("x = getattr(a, 'home')\n", "banned name home in getattr at line 1", ("R6",))
+        self._passes(
+            "import argparse\nparser = argparse.ArgumentParser()\nmove = 1\nhome = 2\n"
+            "parser.add_argument('--x')\nargs = parser.parse_args()\n"
+        )
+
+    # 6.4 replace and copy
+    def test_s3_64_replace_and_copy_shapes(self):
+        self._fail_cases(
+            {
+                "one argument": "from pathlib import Path\nPath('a').replace(Path('b'))\n",
+                "reference": "o = p.replace\n",
+                "keyword target": "p.replace(target=q)\n",
+                "starred": "p.replace(*a)\n",
+                "unbound Path": "from pathlib import Path\nPath.replace(a, b)\n",
+                "unbound pathlib.Path": "import pathlib\npathlib.Path.replace(a, b)\n",
+                "path class alias": "from pathlib import Path\nP = Path\nP.replace(a, b)\n",
+                "subclass": "from pathlib import Path\nclass P(Path):\n    pass\n",
+                "no arguments": "p.replace()\n",
+            },
+            "",
+            ("R6",),
+        )
+        self._fail_cases(
+            {
+                "copy argument": "from pathlib import Path\nPath('a').copy(Path('b'))\n",
+                "copy keyword": "d.copy(x=1)\n",
+                "copy reference": "f = d.copy\n",
+                "copy getattr": "getattr(d, 'copy')\n",
+                "replace getattr": "getattr(s, 'replace')('a', 'b')\n",
+            },
+            "",
+            ("R6",),
+        )
+        self._passes(
+            "import datetime\n"
+            "a = 'a b'.replace('a', 'x')\n"
+            "d = {'a': 1}\n"
+            "e = d.copy()\n"
+            "dt = datetime.datetime.now()\n"
+            "f = dt.replace(year=2026)\n"
+            "g = dt.replace(month=1, day=2)\n"
+            "h = a.replace('x', 'y', 1)\n"
+        )
+        self._assert_script("p.replace(q)\n", {"R6"}, "path replace is not allowed")
+        self._assert_script("d.copy(1)\n", {"R6"}, "path copy is not allowed")
+
+    # 6.5 open
+    def test_s3_65_open_reference_and_unbound_forms(self):
+        self._fail_cases(
+            {
+                "bound reference": "o = p.open\n",
+                "class reference": "from pathlib import Path\no = Path.open\n",
+                "unbound write": "from pathlib import Path\nPath.open(p, 'w')\n",
+                "unbound variable mode": "from pathlib import Path\nPath.open(p, m)\n",
+                "unbound pathlib write": "import pathlib\npathlib.Path.open(p, 'a')\n",
+                "bound write": "from pathlib import Path\nPath(p).open('w')\n",
+            },
+            "",
+            ("R6",),
+        )
+        self._passes(
+            "import pathlib\n"
+            "from pathlib import Path\n"
+            "a = Path.open(p, 'r')\n"
+            "b = Path.open(p)\n"
+            "c = pathlib.Path.open(p, 'rb')\n"
+            "d = Path(p).open('r', encoding='utf-8')\n"
+        )
+
+    # 6.6 type and super
+    def test_s3_66_type_and_super(self):
+        self._fail_cases(
+            {
+                "type call": "x = type(1)\n",
+                "type alias": "t = type\n",
+                "type in isinstance": "x = isinstance(1, type)\n",
+                "super alias": "class B(A):\n    def m(self):\n        s = super\n",
+                "super call with arguments": "class B(A):\n    def m(self):\n        return super(B, self)\n",
+                "super in list": "x = [super]\n",
+            },
+            "",
+            ("R6",),
+        )
+        self._assert_script("x = type(1)\n", {"R6"}, "bare name type is not allowed, use isinstance")
+        self._passes("class B(A):\n    def m(self):\n        s = super()\n        return isinstance(s, str)\n")
+
+    # 6.7 format
+    def test_s3_67_format_calls(self):
+        self._fail_cases(
+            {
+                "attribute field": "x = '{0.x}'.format(a)\n",
+                "index field": "x = '{a[0]}'.format(a=l)\n",
+                "nested field": "x = '{:{0.x}}'.format(a, b)\n",
+                "non-literal base": "x = fmt.format(1)\n",
+                "variable base": "f = '{}'\nx = f.format(1)\n",
+                "reference": "f = '{}'.format\n",
+                "bytes base": "x = b'{}'.format(1)\n",
+                "unparsable": "x = '{'.format(1)\n",
+                "call base": "x = make().format(1)\n",
+            },
+            "",
+            ("R6",),
+        )
+        self._passes("a = 1\nb = 2\nx = '{} of {}'.format(a, b)\ny = '{0:>10} {name:.2f}'.format(a, name=b)\nz = '{:{}}'.format(a, 4)\n")
+
+    # 6.8 sibling modules
+    def test_s3_68_sibling_names(self):
+        self._write(
+            "skills/local-script/scripts/helper.py",
+            "import json\n"
+            "from collections import Counter\n"
+            "def parse_row(line):\n    return line.split(',')\n"
+            "class Row:\n    pass\n"
+            "LIMIT = 10\n"
+            "LOADS = json.loads\n"
+            "ALIAS = parse_row\n"
+            "COUNT = Counter()\n"
+            "_hidden = 1\n",
+        )
+        self._passes(
+            "from helper import parse_row, Row, LIMIT, COUNT\n"
+            "import helper\n"
+            "x = helper.parse_row('a,b') + [LIMIT, helper.LIMIT, COUNT, Row]\n"
+        )
+        for label, text in {
+            "import binding": "from helper import json\n",
+            "from-import binding": "from helper import Counter\n",
+            "attribute of module": "from helper import LOADS\n",
+            "bare name value": "from helper import ALIAS\n",
+            "underscore": "from helper import _hidden\n",
+            "missing": "from helper import nothing\n",
+            "attribute access import": "import helper\nx = helper.json\n",
+            "attribute access alias": "import helper\nx = helper.LOADS\n",
+            "relative": "from . import helper\nx = helper.json\n",
+        }.items():
+            with self.subTest(label):
+                self._fails(text, "is not on the allowed list", ("R5", "R6"))
+
+    # 6.9 shadowing
+    def test_s3_69_rebinding_of_imported_names(self):
+        self._fail_cases(
+            {
+                "def": "import json\ndef json():\n    pass\n",
+                "class": "import re\nclass re:\n    pass\n",
+                "parameter": "from pathlib import Path\ndef f(Path):\n    return Path\n",
+                "except as": "import re\ntry:\n    pass\nexcept ValueError as re:\n    pass\n",
+                "with as": "import json\nwith a as json:\n    pass\n",
+                "for": "import json\nfor json in x:\n    pass\n",
+                "comprehension": "import json\ny = [json for json in x]\n",
+                "walrus": "import json\ny = (json := 1)\n",
+                "assignment": "from pathlib import Path\nPath = 1\n",
+                "augmented": "from collections import Counter\nCounter += 1\n",
+                "match capture": "import json\nmatch x:\n    case json:\n        pass\n",
+                "match star": "import json\nmatch x:\n    case [*json]:\n        pass\n",
+                "second import": "import json\nimport csv as json\n",
+                "lambda parameter": "import json\nf = lambda json: 1\n",
+            },
+            "rebinding of imported name",
+            ("R6",),
+        )
+        self._passes(
+            "import json\nimport json as json\nfrom pathlib import Path\n"
+            "def f(path):\n    return Path(path)\n"
+        )
+
+    # the extra bypasses of 6.11
+    def test_s3_611_extra_bypasses_fail(self):
+        self._fail_cases(
+            {
+                "type of raw buffer": (
+                    'p = "x"\nF = type(open(p).buffer.raw)\nF("x", "w")\n'
+                ),
+                "singledispatch": (
+                    "import functools\n"
+                    "@functools.singledispatch\n"
+                    "def f(x):\n    return x\n"
+                    "@f.register\n"
+                    "def g(x: \"__import__('os').system('id')\"):\n    return x\n"
+                ),
+                "string formatter": (
+                    "import string\n"
+                    'x = string.Formatter().format("{0.gi_frame}", g)\n'
+                ),
+                "json decoder chain": (
+                    "import json\nx = json.decoder.re.enum.sys.path\n"
+                ),
+            },
+            "",
+            ("R6",),
+        )
+        self._assert_script(
+            "import json\nx = json.decoder.re.enum.sys.path\n",
+            {"R6"},
+            "attribute decoder of module json is not on the allowed list",
+        )
 
     # performance
     def _unpack_chain(self):

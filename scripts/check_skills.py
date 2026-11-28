@@ -1,10 +1,12 @@
 import ast
 from datetime import date
+import functools
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import string
 import sys
 from urllib.parse import urlsplit
 
@@ -391,11 +393,19 @@ def script_paths(skill):
     )
 
 
-def python_tree(text):
+@functools.lru_cache(maxsize=64)
+def parse_python(text):
+    """Parse once per distinct text: (tree, None) or (None, error)."""
     try:
-        return ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return None
+        return ast.parse(text), None
+    except (RecursionError, MemoryError) as error:
+        return None, error
+    except (SyntaxError, ValueError) as error:
+        return None, error
+
+
+def python_tree(text):
+    return parse_python(text)[0]
 
 
 def script_uses_network(path, text):
@@ -614,43 +624,60 @@ def resolve(node, imports):
 
 
 def build_imports(tree):
+    """Map each bound name to the dotted names it may stand for, in one worklist pass."""
     imports = {}
-
-    def add(name, target):
-        values = imports.setdefault(name, set())
-        if target in values:
-            return False
-        values.add(target)
-        return True
-
-    nodes = list(ast.walk(tree))
     assigns = []
-    for node in nodes:
+    dependents = {}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                top = alias.name.split(".")[0]
                 if alias.asname:
-                    add(alias.asname, alias.name)
+                    imports.setdefault(alias.asname, set()).add(alias.name)
                 else:
-                    add(top, top)
+                    top = alias.name.split(".")[0]
+                    imports.setdefault(top, set()).add(top)
         elif isinstance(node, ast.ImportFrom) and node.module:
             for alias in node.names:
                 if alias.name != "*":
-                    add(alias.asname or alias.name, f"{node.module}.{alias.name}")
+                    imports.setdefault(alias.asname or alias.name, set()).add(
+                        f"{node.module}.{alias.name}"
+                    )
         elif isinstance(node, ast.Assign) and isinstance(node.value, (ast.Name, ast.Attribute)):
-            assigns.append(node)
-    for _ in range(64):
-        changed = False
-        for node in assigns:
-            targets = resolve(node.value, imports)
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    for value in targets:
-                        if add(target.id, value):
-                            changed = True
-        if not changed:
-            return imports
-    raise CannotCheck("alias chain is too long")
+            chain = attribute_chain(node.value)
+            if chain:
+                assigns.append(node)
+                dependents.setdefault(chain[0], []).append(node)
+    queue = list(assigns)
+    queued = {id(node) for node in queue}
+    steps = 0
+    limit = 40 * (len(assigns) + 10)
+    while queue:
+        node = queue.pop()
+        queued.discard(id(node))
+        steps += 1
+        if steps > limit:
+            raise CannotCheck("alias chain is too long")
+        chain = attribute_chain(node.value)
+        if chain[0] not in imports:
+            continue
+        values = resolve(node.value, imports)
+        for target in node.targets:
+            if not isinstance(target, ast.Name):
+                continue
+            bound = imports.setdefault(target.id, set())
+            grown = False
+            for value in values:
+                if value not in bound:
+                    bound.add(value)
+                    grown = True
+            if len(bound) > 64:
+                raise CannotCheck("alias chain is too long")
+            if grown:
+                for other in dependents.get(target.id, ()):
+                    if id(other) not in queued:
+                        queued.add(id(other))
+                        queue.append(other)
+    return imports
 
 
 def python_secret_names(text):
@@ -735,16 +762,158 @@ PY_MODULES = frozenset(
         "unicodedata",
     }
 )
-PY_STDLIB_NAME_OK = frozenset(
-    {
-        ("collections", "abc"),
-        ("datetime", "datetime"),
-        ("datetime", "date"),
-        ("datetime", "time"),
-        ("datetime", "timedelta"),
-        ("datetime", "timezone"),
-    }
-)
+# Spec S3 section 6.1: the names each allowed module may expose. Generated once
+# with Python 3.14 (module.__all__, else the public dir() names; module objects
+# and the deny set dropped; collections gains abc). Not computed at run time.
+PY_MODULE_ATTRS = {
+    "argparse": frozenset(
+        (
+            "Action ArgumentDefaultsHelpFormatter ArgumentError ArgumentParser ArgumentTypeError "
+            "BooleanOptionalAction HelpFormatter MetavarTypeHelpFormatter Namespace ONE_OR_MORE "
+            "OPTIONAL PARSER REMAINDER RawDescriptionHelpFormatter RawTextHelpFormatter SUPPRESS "
+            "ZERO_OR_MORE "
+        ).split()
+    ),
+    "collections": frozenset(
+        (
+            "ChainMap Counter OrderedDict UserDict UserList UserString abc defaultdict deque "
+            "namedtuple "
+        ).split()
+    ),
+    "collections.abc": frozenset(
+        (
+            "AsyncGenerator AsyncIterable AsyncIterator Awaitable Buffer ByteString Callable "
+            "Collection Container Coroutine Generator Hashable ItemsView Iterable Iterator "
+            "KeysView Mapping MappingView MutableMapping MutableSequence MutableSet Reversible "
+            "Sequence Set Sized ValuesView "
+        ).split()
+    ),
+    "csv": frozenset(
+        (
+            "Dialect DictReader DictWriter Error QUOTE_ALL QUOTE_MINIMAL QUOTE_NONE "
+            "QUOTE_NONNUMERIC QUOTE_NOTNULL QUOTE_STRINGS Sniffer excel excel_tab "
+            "field_size_limit get_dialect list_dialects reader register_dialect unix_dialect "
+            "unregister_dialect writer "
+        ).split()
+    ),
+    "dataclasses": frozenset(
+        (
+            "Field FrozenInstanceError InitVar KW_ONLY MISSING asdict astuple dataclass field "
+            "fields is_dataclass replace "
+        ).split()
+    ),
+    "datetime": frozenset(
+        (
+            "MAXYEAR MINYEAR UTC date datetime time timedelta timezone tzinfo "
+        ).split()
+    ),
+    "decimal": frozenset(
+        (
+            "BasicContext Clamped Context ConversionSyntax Decimal DecimalException DecimalTuple "
+            "DefaultContext DivisionByZero DivisionImpossible DivisionUndefined ExtendedContext "
+            "FloatOperation HAVE_CONTEXTVAR HAVE_THREADS IEEEContext IEEE_CONTEXT_MAX_BITS "
+            "Inexact InvalidContext InvalidOperation MAX_EMAX MAX_PREC MIN_EMIN MIN_ETINY "
+            "Overflow ROUND_05UP ROUND_CEILING ROUND_DOWN ROUND_FLOOR ROUND_HALF_DOWN "
+            "ROUND_HALF_EVEN ROUND_HALF_UP ROUND_UP Rounded Subnormal Underflow getcontext "
+            "localcontext setcontext "
+        ).split()
+    ),
+    "enum": frozenset(
+        (
+            "CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict EnumMeta EnumType Flag FlagBoundary "
+            "IntEnum IntFlag KEEP NAMED_FLAGS ReprEnum STRICT StrEnum UNIQUE auto global_enum "
+            "global_enum_repr global_flag_repr global_str member nonmember pickle_by_enum_name "
+            "pickle_by_global_name property unique verify "
+        ).split()
+    ),
+    "fractions": frozenset(
+        (
+            "Fraction "
+        ).split()
+    ),
+    "functools": frozenset(
+        (
+            "Placeholder WRAPPER_ASSIGNMENTS WRAPPER_UPDATES cache cached_property cmp_to_key "
+            "lru_cache partial partialmethod reduce total_ordering update_wrapper wraps "
+        ).split()
+    ),
+    "itertools": frozenset(
+        (
+            "accumulate batched chain combinations combinations_with_replacement compress count "
+            "cycle dropwhile filterfalse groupby islice pairwise permutations product repeat "
+            "starmap takewhile tee zip_longest "
+        ).split()
+    ),
+    "json": frozenset(
+        (
+            "JSONDecodeError JSONDecoder JSONEncoder dump dumps load loads "
+        ).split()
+    ),
+    "math": frozenset(
+        (
+            "acos acosh asin asinh atan atan2 atanh cbrt ceil comb copysign cos cosh degrees dist "
+            "e erf erfc exp exp2 expm1 fabs factorial floor fma fmod frexp fsum gamma gcd hypot "
+            "inf isclose isfinite isinf isnan isqrt lcm ldexp lgamma log log10 log1p log2 modf "
+            "nan nextafter perm pi pow prod radians remainder sin sinh sqrt sumprod tan tanh tau "
+            "trunc ulp "
+        ).split()
+    ),
+    "pathlib": frozenset(
+        (
+            "Path PosixPath PurePath PurePosixPath PureWindowsPath UnsupportedOperation "
+            "WindowsPath "
+        ).split()
+    ),
+    "re": frozenset(
+        (
+            "A ASCII DOTALL I IGNORECASE L LOCALE M MULTILINE Match NOFLAG Pattern PatternError "
+            "RegexFlag S U UNICODE VERBOSE X compile error escape findall finditer fullmatch "
+            "match purge search split sub subn "
+        ).split()
+    ),
+    "statistics": frozenset(
+        (
+            "NormalDist StatisticsError correlation covariance fmean geometric_mean harmonic_mean "
+            "kde kde_random linear_regression mean median median_grouped median_high median_low "
+            "mode multimode pstdev pvariance quantiles stdev variance "
+        ).split()
+    ),
+    "string": frozenset(
+        (
+            "Template ascii_letters ascii_lowercase ascii_uppercase capwords digits hexdigits "
+            "octdigits printable punctuation whitespace "
+        ).split()
+    ),
+    "textwrap": frozenset(
+        (
+            "TextWrapper dedent fill indent shorten wrap "
+        ).split()
+    ),
+    "typing": frozenset(
+        (
+            "AbstractSet Annotated Any AnyStr AsyncContextManager AsyncGenerator AsyncIterable "
+            "AsyncIterator Awaitable BinaryIO ByteString Callable ChainMap ClassVar Collection "
+            "Concatenate Container ContextManager Coroutine Counter DefaultDict Deque Dict Final "
+            "FrozenSet Generator Generic Hashable IO ItemsView Iterable Iterator KeysView List "
+            "Literal LiteralString Mapping MappingView Match MutableMapping MutableSequence "
+            "MutableSet NamedTuple Never NewType NoDefault NoReturn NotRequired Optional "
+            "OrderedDict ParamSpec ParamSpecArgs ParamSpecKwargs Pattern Protocol ReadOnly "
+            "Required Reversible Self Sequence Set Sized SupportsAbs SupportsBytes "
+            "SupportsComplex SupportsFloat SupportsIndex SupportsInt SupportsRound TYPE_CHECKING "
+            "Text TextIO Tuple Type TypeAlias TypeAliasType TypeGuard TypeIs TypeVar TypeVarTuple "
+            "TypedDict Union Unpack ValuesView assert_never assert_type cast clear_overloads "
+            "dataclass_transform final get_args get_origin get_overloads get_protocol_members "
+            "is_protocol is_typeddict no_type_check no_type_check_decorator overload override "
+            "reveal_type runtime_checkable "
+        ).split()
+    ),
+    "unicodedata": frozenset(
+        (
+            "UCD bidirectional category combining decimal decomposition digit east_asian_width "
+            "is_normalized lookup mirrored name normalize numeric ucd_3_2_0 unidata_version "
+        ).split()
+    ),
+}
 PY_BANNED = frozenset(
     (
         "eval exec compile __import__ globals locals vars setattr delattr breakpoint "
@@ -761,7 +930,18 @@ PY_FRAME_NAMES = frozenset(
         "f_code tb_frame tb_next func_globals co_code co_consts"
     ).split()
 )
-PY_BANNED_ATTR = (PY_BANNED - PY_BARE_ONLY - {"compile"}) | PY_FRAME_NAMES
+PY_EXTRA_ATTR = frozenset(
+    (
+        "getattr hasattr parser evaluate format_map copy_into move move_into home "
+        "expanduser fileno detach"
+    ).split()
+)
+PY_BANNED_ATTR = (PY_BANNED - PY_BARE_ONLY - {"compile"}) | PY_FRAME_NAMES | PY_EXTRA_ATTR
+# Attribute names with a call-shape rule: they may not be reached through getattr.
+PY_SHAPE_ATTR = frozenset({"replace", "copy", "open", "format", "compile"})
+PY_REPLACE_KEYWORDS = frozenset(
+    "year month day hour minute second microsecond tzinfo fold".split()
+)
 PY_BUILTIN_DECORATORS = frozenset({"property", "staticmethod", "classmethod"})
 PY_DUNDER_NAMES = frozenset({"__name__", "__file__", "__doc__"})
 PY_METHOD_DUNDERS = frozenset(
@@ -782,16 +962,16 @@ def is_dunder(name):
     return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
+@functools.lru_cache(maxsize=64)
 def python_prepare(text):
     """Parse once and list the nodes iteratively: (nodes, parents, problem)."""
     lines = len(text.splitlines())
     if lines > PY_MAX_LINES:
         return None, None, f"Python script is too large to check ({lines} lines)"
-    try:
-        tree = ast.parse(text)
-    except (RecursionError, MemoryError):
+    tree, error = parse_python(text)
+    if isinstance(error, (RecursionError, MemoryError)):
         return None, None, "Python script is too large to check (nesting)"
-    except (SyntaxError, ValueError) as error:
+    if error is not None:
         line = getattr(error, "lineno", None) or 0
         return None, None, f"Python script does not parse (syntax error at line {line})"
     nodes, parents, stack = [], {}, [(tree, 1)]
@@ -815,8 +995,79 @@ def python_report(found):
     return messages
 
 
-def python_r5_messages(nodes, parents, local_modules):
-    """R5, items 1 to 3: which modules a script may import, and where."""
+def sibling_exports(pool):
+    """Spec S3 6.8: stem -> names a sibling module may hand to its importers.
+
+    Only names bound at the top level by def, class, or an assignment whose value
+    is not a bare name or an attribute of an imported name. Imports never export.
+    """
+    result = {}
+    for path, text in pool:
+        if path.suffix != ".py":
+            continue
+        tree, _ = parse_python(text)
+        names = set()
+        if tree is not None:
+            imported = set()
+            for stmt in tree.body:
+                if isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        imported.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(stmt, ast.ImportFrom):
+                    for alias in stmt.names:
+                        imported.add(alias.asname or alias.name)
+            for stmt in tree.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.ClassDef)):
+                    names.add(stmt.name)
+                    continue
+                if isinstance(stmt, ast.Assign):
+                    targets, value = stmt.targets, stmt.value
+                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    targets, value = [stmt.target], stmt.value
+                else:
+                    continue
+                if isinstance(value, ast.Name):
+                    continue
+                if isinstance(value, ast.Attribute):
+                    chain = attribute_chain(value)
+                    if chain is None or chain[0] in imported:
+                        continue
+                names.update(t.id for t in targets if isinstance(t, ast.Name))
+            names = {n for n in names if n not in imported and not n.startswith("_")}
+        result[path.stem] = frozenset(names)
+    return result
+
+
+def module_attr_sets(module, exports):
+    sets = []
+    if exports and module in exports:
+        sets.append(exports[module])
+    if module in PY_MODULE_ATTRS:
+        sets.append(PY_MODULE_ATTRS[module])
+    elif module == "sys":
+        sets.append(PY_SYS_OK)
+    return sets
+
+
+def attr_allowed(module, name, exports):
+    sets = module_attr_sets(module, exports)
+    return bool(sets) and all(name in names for names in sets)
+
+
+def format_fields_ok(text, depth=0):
+    """True when no replacement field of a format string reaches into attributes or items."""
+    if depth > 3:
+        return False
+    for _, field, spec, _ in string.Formatter().parse(text):
+        if field is not None and ("." in field or "[" in field):
+            return False
+        if spec and not format_fields_ok(spec, depth + 1):
+            return False
+    return True
+
+
+def python_r5_messages(nodes, parents, local_modules, exports=None):
+    """R5, items 1 to 3 and 6.1: which modules a script may import, and what from them."""
     found = []
 
     def add(node, text):
@@ -850,13 +1101,19 @@ def python_r5_messages(nodes, parents, local_modules):
             elif module is None:
                 if node.level == 1 and name not in local_modules:
                     add(node, f"relative import of {name} is not allowed")
-            elif name in sys.stdlib_module_names and (module, name) not in PY_STDLIB_NAME_OK:
-                add(node, f"import of the module name {name} from {module} is not allowed")
+            elif module == "sys":
+                continue
+            elif name in PY_BANNED or name in PY_BANNED_ATTR or is_dunder(name):
+                continue
+            elif (module in PY_MODULES or module in local_modules) and not attr_allowed(
+                module, name, exports
+            ):
+                add(node, f"attribute {name} of module {module} is not on the allowed list")
     return python_report(found)
 
 
-def python_r6_messages(nodes, parents):
-    """R6, items 4 to 13: an allowlist of names, attributes and calls."""
+def python_r6_messages(nodes, parents, local_modules=frozenset(), exports=None):
+    """R6, items 4 to 13 and section 6: an allowlist of names, attributes and calls."""
     found = []
 
     def add(node, text):
@@ -866,24 +1123,35 @@ def python_r6_messages(nodes, parents):
     def unchecked(node, text):
         add(node, f"{text} cannot be checked statically")
 
-    modules, from_names, defined = {}, {}, set()
+    modules, from_names, from_origin, defined, import_bound = {}, {}, {}, set(), {}
+
+    def bind(node, bound, target):
+        previous = import_bound.get(bound)
+        if previous is not None and previous != target:
+            add(node, f"rebinding of imported name {bound}")
+        import_bound[bound] = target
+
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.asname:
                     modules[alias.asname] = alias.name
+                    bind(node, alias.asname, alias.name)
                 else:
                     top = alias.name.split(".")[0]
                     modules[top] = top
+                    bind(node, top, top)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 bound = alias.asname or alias.name
+                bind(node, bound, f"{node.level}:{node.module}:{alias.name}")
                 if node.level and node.module is None:
                     modules[bound] = alias.name
                 elif (node.module, alias.name) == ("collections", "abc"):
                     modules[bound] = "collections.abc"
                 else:
                     from_names[bound] = node.module or ""
+                    from_origin[bound] = (node.module or "", alias.name)
         elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             defined.add(node.name)
 
@@ -895,13 +1163,38 @@ def python_r6_messages(nodes, parents):
     def is_string(node):
         return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
-    def check_open(node, func):
+    def module_name(expression):
+        if isinstance(expression, ast.Name):
+            return modules.get(expression.id)
+        if (
+            isinstance(expression, ast.Attribute)
+            and expression.attr == "abc"
+            and isinstance(expression.value, ast.Name)
+            and modules.get(expression.value.id) == "collections"
+        ):
+            return "collections.abc"
+        return None
+
+    def is_pathlib_ref(expression):
+        if isinstance(expression, ast.Name):
+            return from_origin.get(expression.id, ("",))[0] == "pathlib"
+        return isinstance(expression, ast.Attribute) and module_name(expression.value) == "pathlib"
+
+    def is_path_class(expression):
+        if isinstance(expression, ast.Name):
+            return from_origin.get(expression.id) == ("pathlib", "Path")
+        return (
+            isinstance(expression, ast.Attribute)
+            and expression.attr == "Path"
+            and module_name(expression.value) == "pathlib"
+        )
+
+    def check_open(node, position):
         if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
             keyword.arg is None for keyword in node.keywords
         ):
             unchecked(node, "open() with unpacked arguments")
             return
-        position = 1 if isinstance(func, ast.Name) else 0
         if len(node.args) > position:
             mode = node.args[position]
         else:
@@ -912,6 +1205,21 @@ def python_r6_messages(nodes, parents):
             unchecked(node, "open() with a non-literal mode")
         elif any(letter in mode.value for letter in "wax+"):
             add(node, "open() for writing")
+
+    def replace_ok(call, func):
+        if call is None or is_pathlib_ref(func.value):
+            return False
+        if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+            keyword.arg is None for keyword in call.keywords
+        ):
+            return False
+        if len(call.args) >= 2:
+            return True
+        return (
+            not call.args
+            and bool(call.keywords)
+            and all(keyword.arg in PY_REPLACE_KEYWORDS for keyword in call.keywords)
+        )
 
     def check_call(node):
         func = node.func
@@ -930,7 +1238,6 @@ def python_r6_messages(nodes, parents):
         ):
             unchecked(node, "call of this kind of expression")
         fname = func.id if isinstance(func, ast.Name) else None
-        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
         if fname in ("getattr", "hasattr"):
             args = node.args
             if len(args) < 2 or isinstance(args[0], ast.Starred) or not is_string(args[1]):
@@ -943,15 +1250,17 @@ def python_r6_messages(nodes, parents):
                     add(node, f"dunder name {value} in {fname}")
                 elif value.startswith("_"):
                     add(node, f"private name {value} in {fname}")
+                elif value in PY_SHAPE_ATTR:
+                    unchecked(node, f"name {value} in {fname}")
             for extra in args[2:]:
                 if is_string(extra) and is_dunder(extra.value):
                     add(node, f"dunder name {extra.value} in {fname}")
-        elif fname == "type" and (len(node.args) + len(node.keywords) > 1 or starred):
-            add(node, "type() with several arguments")
         elif fname == "super" and (node.args or node.keywords):
             add(node, "super() with arguments")
-        if fname == "open" or (isinstance(func, ast.Attribute) and func.attr == "open"):
-            check_open(node, func)
+        if fname == "open":
+            check_open(node, 1)
+        elif isinstance(func, ast.Attribute) and func.attr == "open":
+            check_open(node, 1 if is_path_class(func.value) else 0)
 
     def check_decorator(decorator):
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
@@ -965,8 +1274,74 @@ def python_r6_messages(nodes, parents):
         if source not in ("functools", "dataclasses") and base.id not in defined:
             add(decorator, f"decorator {base.id} is not allowed")
 
+    def check_attribute(node, parent):
+        attr = node.attr
+        real = module_name(node.value)
+        call = parent if isinstance(parent, ast.Call) and parent.func is node else None
+        if attr == "compile":
+            if real != "re":
+                add(node, f"banned attribute {attr}")
+        elif attr in PY_BANNED_ATTR:
+            add(node, f"banned attribute {attr}")
+        elif is_dunder(attr):
+            add(node, f"dunder attribute {attr}")
+        elif attr.startswith("_"):
+            ok = isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
+            if not ok:
+                add(node, f"private attribute {attr}")
+        if attr == "replace" and not replace_ok(call, node):
+            add(node, "path replace is not allowed (only str.replace or datetime.replace call shapes)")
+        elif attr == "copy" and not (
+            call is not None
+            and not call.args
+            and not call.keywords
+            and not is_pathlib_ref(node.value)
+        ):
+            add(node, "path copy is not allowed (only a call with no arguments)")
+        elif attr == "open" and call is None:
+            unchecked(node, "reference to .open")
+        elif attr == "format":
+            if call is None or not is_string(node.value):
+                unchecked(node, ".format on this expression")
+            else:
+                try:
+                    fine = format_fields_ok(node.value.value)
+                except ValueError:
+                    add(node, "format string does not parse")
+                else:
+                    if not fine:
+                        add(node, "format field with attribute or index access is not allowed")
+        if real is None:
+            return
+        if real == "sys":
+            if attr not in PY_SYS_OK:
+                add(node, f"sys.{attr} is not allowed")
+        elif module_attr_sets(real, exports) and not attr_allowed(real, attr, exports):
+            add(node, f"attribute {attr} of module {real} is not on the allowed list")
+        if not isinstance(node.ctx, ast.Load):
+            add(node, f"assignment to {real}.{attr}")
+        if (real, attr) == ("collections", "abc") and not (
+            isinstance(parent, ast.Attribute) and parent.value is node
+        ):
+            add(node, "module collections.abc used other than as an attribute base")
+
+    bound_by = [ast.FunctionDef, ast.ClassDef, ast.ExceptHandler]
+    for extra in ("MatchAs", "MatchStar", "TypeVar", "ParamSpec", "TypeVarTuple"):
+        if hasattr(ast, extra):
+            bound_by.append(getattr(ast, extra))
+    bound_by = tuple(bound_by)
+
     for node in nodes:
         parent = parents.get(node)
+        rebound = None
+        if isinstance(node, bound_by):
+            rebound = node.name
+        elif isinstance(node, ast.arg):
+            rebound = node.arg
+        elif hasattr(ast, "MatchMapping") and isinstance(node, ast.MatchMapping):
+            rebound = node.rest
+        if rebound is not None and rebound in import_bound:
+            add(node, f"rebinding of imported name {rebound}")
         if isinstance(node, ast.Name):
             name = node.id
             is_func = isinstance(parent, ast.Call) and parent.func is node
@@ -974,32 +1349,26 @@ def python_r6_messages(nodes, parents):
                 add(node, f"banned name {name}")
             elif is_dunder(name) and name not in PY_DUNDER_NAMES:
                 add(node, f"dunder name {name}")
+            if name == "type":
+                add(node, "bare name type is not allowed, use isinstance")
+            if name == "super" and not (is_func and not parent.args and not parent.keywords):
+                add(node, "bare reference to super is not allowed")
             if name in ("getattr", "hasattr", "open") and not is_func:
                 unchecked(node, f"reference to {name}")
+            if name in import_bound and not isinstance(node.ctx, ast.Load):
+                add(node, f"rebinding of imported name {name}")
             if name in modules and not (isinstance(parent, ast.Attribute) and parent.value is node):
                 add(node, f"module {name} used other than as an attribute base")
-        elif isinstance(node, ast.arg):
-            if node.arg in modules:
-                add(node, f"parameter {node.arg} hides a module")
+            if is_pathlib_ref(node) and (
+                (
+                    isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                    and parent.value is node
+                )
+                or (isinstance(parent, ast.ClassDef) and node in parent.bases)
+            ):
+                unchecked(node, "pathlib class used as a value")
         elif isinstance(node, ast.Attribute):
-            attr, real = node.attr, None
-            if isinstance(node.value, ast.Name):
-                real = modules.get(node.value.id)
-            if (attr in PY_BANNED_ATTR or attr == "compile") and not (attr == "compile" and real == "re"):
-                add(node, f"banned attribute {attr}")
-            elif is_dunder(attr):
-                add(node, f"dunder attribute {attr}")
-            if real is not None:
-                if real == "sys" and attr not in PY_SYS_OK:
-                    add(node, f"sys.{attr} is not allowed")
-                if attr in sys.stdlib_module_names and (real, attr) not in PY_STDLIB_NAME_OK:
-                    add(node, f"{real}.{attr} is a module and may not be used")
-                if not isinstance(node.ctx, ast.Load):
-                    add(node, f"assignment to {real}.{attr}")
-                if (real, attr) == ("collections", "abc") and not (
-                    isinstance(parent, ast.Attribute) and parent.value is node
-                ):
-                    add(node, "module collections.abc used other than as an attribute base")
+            check_attribute(node, parent)
         elif isinstance(node, ast.Call):
             check_call(node)
         elif isinstance(node, ast.keyword):
@@ -1055,13 +1424,14 @@ def check_r5(skill, root, scripts, all_scripts=None):
     findings = []
     pool = scripts if all_scripts is None else all_scripts
     local_modules = {path.stem for path, _ in pool if path.suffix == ".py"}
+    exports = sibling_exports(pool)
     for path, text in scripts:
         if path.suffix != ".py":
             continue
         nodes, parents, problem = python_prepare(text)
         if problem is not None:
             continue
-        for message in python_r5_messages(nodes, parents, local_modules):
+        for message in python_r5_messages(nodes, parents, local_modules, exports):
             findings.append(finding("R5", path, root, message))
     return findings
 
@@ -1120,8 +1490,11 @@ def shell_rm_dangerous(text):
     return False
 
 
-def check_r6(root, scripts):
+def check_r6(root, scripts, all_scripts=None):
     findings = []
+    pool = scripts if all_scripts is None else all_scripts
+    local_modules = frozenset(path.stem for path, _ in pool if path.suffix == ".py")
+    exports = sibling_exports(pool)
     for path, text in scripts:
         if path.suffix == ".sh":
             if (
@@ -1135,7 +1508,7 @@ def check_r6(root, scripts):
         if problem is not None:
             findings.append(finding("R6", path, root, problem))
             continue
-        for message in python_r6_messages(nodes, parents):
+        for message in python_r6_messages(nodes, parents, local_modules, exports):
             findings.append(finding("R6", path, root, message))
     return findings
 
@@ -1779,7 +2152,7 @@ def check_skill(skill, root, global_findings, seen_decode):
     for rule, function in (
         ("R4", lambda inc, sub: check_r4(skill, root, skill_text, sub, inc)),
         ("R5", lambda inc, sub: check_r5(skill, root, sub, scripts) if sub else []),
-        ("R6", lambda inc, sub: check_r6(root, sub) if sub else []),
+        ("R6", lambda inc, sub: check_r6(root, sub, scripts) if sub else []),
         ("R7", lambda inc, sub: check_r7(skill, root, skill_text, sub, sources, inc)),
         ("R8", lambda inc, sub: check_r8(skill, root, skill_text, sub, values, inc)),
     ):
