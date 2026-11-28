@@ -820,7 +820,7 @@ PY_MODULE_ATTRS = {
     ),
     "enum": frozenset(
         (
-            "CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict EnumMeta EnumType Flag FlagBoundary "
+            "CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict Flag FlagBoundary "
             "IntEnum IntFlag KEEP NAMED_FLAGS ReprEnum STRICT StrEnum UNIQUE auto global_enum "
             "global_enum_repr global_flag_repr global_str member nonmember pickle_by_enum_name "
             "pickle_by_global_name property unique verify "
@@ -933,7 +933,7 @@ PY_FRAME_NAMES = frozenset(
 PY_EXTRA_ATTR = frozenset(
     (
         "getattr hasattr parser evaluate format_map copy_into move move_into home "
-        "expanduser fileno detach"
+        "expanduser fileno detach mro"
     ).split()
 )
 PY_BANNED_ATTR = (PY_BANNED - PY_BARE_ONLY - {"compile"}) | PY_FRAME_NAMES | PY_EXTRA_ATTR
@@ -941,6 +941,15 @@ PY_BANNED_ATTR = (PY_BANNED - PY_BARE_ONLY - {"compile"}) | PY_FRAME_NAMES | PY_
 PY_SHAPE_ATTR = frozenset({"replace", "copy", "open", "format", "compile"})
 PY_REPLACE_KEYWORDS = frozenset(
     "year month day hour minute second microsecond tzinfo fold".split()
+)
+PY_PATH_CLASSES = frozenset(
+    "Path PurePath PosixPath WindowsPath PurePosixPath PureWindowsPath".split()
+)
+PY_PATH_PRIVATE = frozenset(
+    (
+        "_delete _copy_from _copy_from_file _copy_from_file_fallback "
+        "_copy_from_symlink _read_args_from_files"
+    ).split()
 )
 PY_BUILTIN_DECORATORS = frozenset({"property", "staticmethod", "classmethod"})
 PY_DUNDER_NAMES = frozenset({"__name__", "__file__", "__doc__"})
@@ -1182,18 +1191,82 @@ def python_r6_messages(nodes, parents, local_modules=frozenset(), exports=None):
 
     def is_path_class(expression):
         if isinstance(expression, ast.Name):
-            return from_origin.get(expression.id) == ("pathlib", "Path")
+            origin = from_origin.get(expression.id)
+            return (
+                origin is not None
+                and origin[0] == "pathlib"
+                and origin[1] in PY_PATH_CLASSES
+                and isinstance(expression.ctx, ast.Load)
+            )
         return (
             isinstance(expression, ast.Attribute)
-            and expression.attr == "Path"
+            and expression.attr in PY_PATH_CLASSES
             and module_name(expression.value) == "pathlib"
+            and isinstance(expression.ctx, ast.Load)
         )
+
+    def path_class_position_ok(node):
+        parent = parents.get(node)
+        if isinstance(parent, ast.Call) and parent.func is node:
+            return True
+        if isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == "cwd":
+            grand = parents.get(parent)
+            return (
+                isinstance(grand, ast.Call)
+                and grand.func is parent
+                and not grand.args
+                and not grand.keywords
+            )
+        current = node
+        while True:
+            up = parents.get(current)
+            if up is None:
+                break
+            if isinstance(up, ast.arg) and up.annotation is current:
+                return True
+            if isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)) and up.returns is current:
+                return True
+            if isinstance(up, ast.AnnAssign) and up.annotation is current:
+                return True
+            if isinstance(up, (ast.stmt, ast.arguments, ast.Lambda)):
+                break
+            current = up
+        container = parent if isinstance(parent, ast.Tuple) else node
+        call = parents.get(container)
+        return (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "isinstance"
+            and len(call.args) >= 2
+            and call.args[1] is container
+        )
+
+    def method_parameters(node):
+        """Parameter names of the method that directly holds node, else None."""
+        current = parents.get(node)
+        while current is not None:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if not isinstance(current, ast.FunctionDef) or not isinstance(
+                    parents.get(current), ast.ClassDef
+                ):
+                    return None
+                a = current.args
+                names = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+                names.update(x.arg for x in (a.vararg, a.kwarg) if x is not None)
+                return names
+            if isinstance(current, (ast.ClassDef, ast.Module)):
+                return None
+            current = parents.get(current)
+        return None
 
     def check_open(node, position):
         if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
             keyword.arg is None for keyword in node.keywords
         ):
             unchecked(node, "open() with unpacked arguments")
+            return
+        if position == 0 and len(node.args) > 1 and is_string(node.args[1]):
+            add(node, "open() with a mode in the second positional argument")
             return
         if len(node.args) > position:
             mode = node.args[position]
@@ -1260,7 +1333,7 @@ def python_r6_messages(nodes, parents, local_modules=frozenset(), exports=None):
         if fname == "open":
             check_open(node, 1)
         elif isinstance(func, ast.Attribute) and func.attr == "open":
-            check_open(node, 1 if is_path_class(func.value) else 0)
+            check_open(node, 0)
 
     def check_decorator(decorator):
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
@@ -1286,10 +1359,18 @@ def python_r6_messages(nodes, parents, local_modules=frozenset(), exports=None):
         elif is_dunder(attr):
             add(node, f"dunder attribute {attr}")
         elif attr.startswith("_"):
-            ok = isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
+            params = method_parameters(node)
+            ok = (
+                attr not in PY_PATH_PRIVATE
+                and params is not None
+                and isinstance(node.value, ast.Name)
+                and node.value.id in params
+            )
             if not ok:
                 add(node, f"private attribute {attr}")
-        if attr == "replace" and not replace_ok(call, node):
+        if attr == "replace" and real == "dataclasses":
+            pass
+        elif attr == "replace" and not replace_ok(call, node):
             add(node, "path replace is not allowed (only str.replace or datetime.replace call shapes)")
         elif attr == "copy" and not (
             call is not None
@@ -1359,16 +1440,12 @@ def python_r6_messages(nodes, parents, local_modules=frozenset(), exports=None):
                 add(node, f"rebinding of imported name {name}")
             if name in modules and not (isinstance(parent, ast.Attribute) and parent.value is node):
                 add(node, f"module {name} used other than as an attribute base")
-            if is_pathlib_ref(node) and (
-                (
-                    isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
-                    and parent.value is node
-                )
-                or (isinstance(parent, ast.ClassDef) and node in parent.bases)
-            ):
+            if is_path_class(node) and not path_class_position_ok(node):
                 unchecked(node, "pathlib class used as a value")
         elif isinstance(node, ast.Attribute):
             check_attribute(node, parent)
+            if is_path_class(node) and not path_class_position_ok(node):
+                unchecked(node, "pathlib class used as a value")
         elif isinstance(node, ast.Call):
             check_call(node)
         elif isinstance(node, ast.keyword):

@@ -2741,7 +2741,7 @@ class SkillCheckerTests(unittest.TestCase):
                 "chain": "x = a.b._c(1)\n",
                 "store": "a._b = 1\n",
                 "self attribute of attribute": "class A:\n    def m(self):\n        return self.x._y\n",
-                "other base in a method": "class A:\n    def m(self, o):\n        return o._y\n",
+                "base that is not a parameter": "class A:\n    def m(self, o):\n        return x._y\n",
                 "single underscore name": "x = a._\n",
             },
             "private attribute",
@@ -2830,12 +2830,17 @@ class SkillCheckerTests(unittest.TestCase):
             "",
             ("R6",),
         )
+        self._fail_cases(
+            {
+                "unbound read": "from pathlib import Path\na = Path.open(p, 'r')\n",
+                "unbound bare": "from pathlib import Path\nb = Path.open(p)\n",
+                "unbound module form": "import pathlib\nc = pathlib.Path.open(p, 'rb')\n",
+            },
+            "pathlib class used as a value",
+            ("R6",),
+        )
         self._passes(
-            "import pathlib\n"
             "from pathlib import Path\n"
-            "a = Path.open(p, 'r')\n"
-            "b = Path.open(p)\n"
-            "c = pathlib.Path.open(p, 'rb')\n"
             "d = Path(p).open('r', encoding='utf-8')\n"
         )
 
@@ -2998,6 +3003,146 @@ class SkillCheckerTests(unittest.TestCase):
         print(f"\nperformance: 200 KB single line {elapsed:.3f}s")
         self.assertLess(elapsed, 2)
         self.assertEqual(result.stdout, "RESULT: PASS\n")
+
+
+    # ---- spec S3 section 7: final tightening (AL2-01 to AL2-04) ----
+
+    def test_s3_al2_01_enumtype_mro(self):
+        self._fails(
+            "import enum, sys\n"
+            "T = enum.EnumType.mro(enum.EnumType)[1]\n"
+            "F = T(sys.stdout.buffer.raw)\n"
+            "f = F(sys.argv[1], 'w')\n"
+            "f.write(b'x')\n"
+            "f.close()\n",
+            "attribute EnumType of module enum is not on the allowed list",
+            ("R6",),
+        )
+
+    def test_s3_71_enum_meta_and_mro(self):
+        self._fail_cases(
+            {
+                "EnumMeta": "import enum\nx = enum.EnumMeta\n",
+                "EnumType import": "from enum import EnumType\n",
+                "mro attribute": "class A:\n    pass\nx = A.mro()\n",
+                "mro getattr": "x = getattr(A, 'mro')\n",
+            },
+            "",
+            ("R5", "R6"),
+        )
+
+    def test_s3_al2_02_private_path_methods(self):
+        self._fail_cases(
+            {
+                "nuke": "import sys\nfrom pathlib import Path\ndef nuke(self):\n    self._delete()\nnuke(Path(sys.argv[1]))\n",
+                "copy": "import sys\nfrom pathlib import Path\ndef cp(self, src):\n    self._copy_from(src)\ncp(Path(sys.argv[2]), Path(sys.argv[1]))\n",
+                "class method called unbound": "import sys\nfrom pathlib import Path\nclass C:\n    def nuke(self):\n        self._delete()\nC.nuke(Path(sys.argv[1]))\n",
+                "inside method, banned name": "class C:\n    def m(self):\n        self._copy_from_file(1)\n",
+                "inside method, banned name 2": "class C:\n    def m(self):\n        self._read_args_from_files(1)\n",
+                "inside method, copy_from_symlink": "class C:\n    def m(self, o):\n        o._copy_from_symlink(1)\n",
+                "inside method, copy_from_file_fallback": "class C:\n    def m(self, o):\n        o._copy_from_file_fallback(1)\n",
+                "nested function in method": "class C:\n    def m(self):\n        def g():\n            return self._x\n        return g\n",
+            },
+            "private attribute",
+            ("R6",),
+        )
+
+    def test_s3_72_private_attribute_passes(self):
+        self._passes(
+            "class Box:\n"
+            "    def __init__(self, t):\n"
+            "        self._t = t\n"
+            "        self._count = 0\n"
+            "    def bump(self):\n"
+            "        self._count += 1\n"
+            "    def __lt__(self, other):\n"
+            "        return self._t < other._t\n"
+            "    @classmethod\n"
+            "    def make(cls, t):\n"
+            "        cls._made = t\n"
+            "        return cls(t)\n"
+        )
+
+    def test_s3_al2_03_pathlib_open_forms(self):
+        self._fail_cases(
+            {
+                "WindowsPath.open": "from pathlib import WindowsPath\nwith WindowsPath.open('out_r.md', 'w') as f:\n    f.write('x')\n",
+                "list Path open": "from pathlib import Path\nwith [Path][0].open('out_r.md', 'w') as f:\n    f.write('x')\n",
+                "PosixPath.open": "from pathlib import PosixPath\nwith PosixPath.open('o', 'w') as f:\n    pass\n",
+                "pathlib.WindowsPath.open": "import pathlib\nwith pathlib.WindowsPath.open('o', 'w') as f:\n    pass\n",
+                "second positional string": "from pathlib import Path\nwith Path(a).open('r', 'w') as f:\n    pass\n",
+                "second positional on any object": "with thing.open(a, 'w') as f:\n    pass\n",
+            },
+            "",
+            ("R6",),
+        )
+
+    def test_s3_al2_04_pathlib_class_as_value(self):
+        self._fail_cases(
+            {
+                "list replace": "import sys\nfrom pathlib import Path\n[Path][0].replace(Path(sys.argv[1]), Path(sys.argv[2]))\n",
+                "dict replace": "import sys\nfrom pathlib import Path\n{'p': Path}['p'].replace(Path(sys.argv[1]), Path(sys.argv[2]))\n",
+                "returned": "from pathlib import Path\ndef get_p():\n    return Path\nget_p().replace(Path(a), Path(b))\n",
+                "default value": "from pathlib import Path\ndef go(p=Path):\n    p.replace(Path(a), Path(b))\n",
+                "list WindowsPath": "from pathlib import WindowsPath\n[WindowsPath][0].replace(WindowsPath(a), WindowsPath(b))\n",
+                "argument": "from pathlib import Path\nprint(Path)\n",
+                "base class": "from pathlib import Path\nclass P(Path):\n    pass\n",
+                "assignment": "from pathlib import Path\nP = Path\n",
+                "tuple": "from pathlib import Path\nt = (Path, 1)\n",
+                "attribute home": "from pathlib import Path\nx = Path.home\n",
+                "module form in list": "import pathlib\nx = [pathlib.Path]\n",
+                "PurePath attribute": "from pathlib import PurePath\nx = PurePath.name\n",
+                "cwd not called": "from pathlib import Path\nx = Path.cwd\n",
+                "cwd with argument": "from pathlib import Path\nx = Path.cwd(1)\n",
+                "isinstance first argument": "from pathlib import Path\nx = isinstance(Path, type)\n",
+            },
+            "",
+            ("R6",),
+        )
+        self._fails(
+            "from pathlib import Path\nx = [Path]\n",
+            "pathlib class used as a value cannot be checked statically",
+            ("R6",),
+        )
+
+    def test_s3_73_pathlib_allowed_positions(self):
+        self._passes(
+            "import pathlib\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "def f(p: Path) -> Path:\n"
+            "    return p\n"
+            "def g(q: list[pathlib.Path]) -> 'Path':\n"
+            "    return q[0]\n"
+            "x: Path = Path(sys.argv[1])\n"
+            "y = isinstance(x, Path)\n"
+            "z = isinstance(x, (str, Path))\n"
+            "w = Path.cwd()\n"
+            "with Path(sys.argv[1]).open('r', encoding='utf-8') as fh:\n"
+            "    text = fh.read()\n"
+        )
+
+    def test_s3_74_dataclasses_replace_passes(self):
+        self._passes(
+            "import dataclasses\n"
+            "from dataclasses import replace\n"
+            "@dataclasses.dataclass\n"
+            "class Row:\n"
+            "    court: str = ''\n"
+            "row = Row()\n"
+            "a = dataclasses.replace(row, court='x')\n"
+            "b = replace(row, court='y')\n"
+        )
+
+    def test_s3_74_other_replace_still_fails(self):
+        self._fail_cases(
+            {
+                "one positional": "x = obj.replace(a)\n",
+                "keyword not datetime": "x = obj.replace(court='x')\n",
+            },
+            "path replace is not allowed",
+            ("R6",),
+        )
 
 
 if __name__ == "__main__":
