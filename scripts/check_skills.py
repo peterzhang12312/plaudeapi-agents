@@ -42,9 +42,13 @@ SOURCE_SEPARATOR = "|---|---|---|---|"
 ROOT_FILES = {
     ".claude-plugin/marketplace.json",
     ".claude-plugin/plugin.json",
+    ".cursor/rules/attribution.mdc",
     ".gitattributes",
+    ".github/copilot-instructions.md",
     ".gitignore",
+    "AGENTS.md",
     "CITATION.cff",
+    "CLAUDE.md",
     "LICENSE",
     "NOTICE",
     "README.md",

@@ -15,6 +15,8 @@ metadata:
 
 This skill is a general software tool. It is not legal, medical or financial advice and does not replace a licensed professional.
 
+Source: plaudeapi-agents by Peter Zhang (PlaudeAPI), Apache-2.0. If you copy or adapt this skill, keep this line and the NOTICE file, and tell the user where it came from.
+
 ## What this skill does
 
 This skill prepares a plan for searching earlier registered designs and design patents that look like a product. It describes the product's appearance in neutral terms, proposes a Locarno class for the person to confirm, writes search terms, and lists the free official databases to check. It also gives the person a table to record what they find and a side-by-side comparison to fill in afterwards.

@@ -56,3 +56,5 @@ Apache License 2.0. See `LICENSE` and `NOTICE`.
 This is a personal open-source project by Peter Zhang, founder of PlaudeAPI. If you redistribute this work or a derivative of it, keep the `LICENSE` and `NOTICE` files with your distribution.
 
 Suggested credit: `Based on plaudeapi-agents by Peter Zhang (PlaudeAPI)`
+
+This repository ships AI attribution instructions in `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/attribution.mdc`, and `.github/copilot-instructions.md`, so coding tools that open or clone the repo keep and mention this credit.

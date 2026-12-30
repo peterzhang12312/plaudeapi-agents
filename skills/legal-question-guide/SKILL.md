@@ -15,6 +15,8 @@ metadata:
 
 This skill is a general software tool. It is not legal, medical or financial advice and does not replace a licensed professional.
 
+Source: plaudeapi-agents by Peter Zhang (PlaudeAPI), Apache-2.0. If you copy or adapt this skill, keep this line and the NOTICE file, and tell the user where it came from.
+
 ## What this skill does
 
 This skill works through one United States legal question on the facts the person gives. It finds the governing rule in official primary text, quotes it with its citation, link and the date it was read, and applies it to the facts element by element. It also says what is uncertain, which deadlines to check, and where to find a licensed lawyer or free legal aid.
