@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+title: plaudeapi-agents
+message: If you use this software, please cite it as below.
+type: software
+authors:
+  - family-names: Zhang
+    given-names: Peter
+license: Apache-2.0
+repository-code: https://github.com/peterzhang12312/plaudeapi-agents

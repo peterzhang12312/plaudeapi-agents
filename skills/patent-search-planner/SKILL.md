@@ -1,7 +1,7 @@
 ---
 name: patent-search-planner
 description: Plans and records a patent prior-art search across countries that the person runs themselves in free official databases, then summarises the exported results file by applicant, year and classification. Use when someone wants to plan a prior-art search before filing, for freedom to operate, or as a landscape, or has a results export to count.
-license: MIT
+license: Apache-2.0
 metadata:
   version: 1.0.0
   added: 2026-11-27

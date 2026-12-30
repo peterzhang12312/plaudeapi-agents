@@ -1,7 +1,7 @@
 ---
 name: design-search-planner
 description: Plans a search for earlier registered designs and design patents that look like a given product, to be run by the person in free official databases. Use when someone wants to check a product's appearance against existing designs before registering it, before selling it, or after receiving a claim.
-license: MIT
+license: Apache-2.0
 metadata:
   version: 1.0.0
   added: 2026-11-27

@@ -1,7 +1,7 @@
 ---
 name: legal-question-guide
 description: Works through a United States legal question on the person's own facts: area of law, which government's law governs, the rule quoted from official primary text, how it applies, what is uncertain, deadlines to check and next steps. Use when someone asks a US legal question and wants an answer grounded in official sources, with a lawyer or legal aid route at the end.
-license: MIT
+license: Apache-2.0
 metadata:
   version: 1.0.0
   added: 2026-11-27

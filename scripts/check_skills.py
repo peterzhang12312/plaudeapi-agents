@@ -44,7 +44,9 @@ ROOT_FILES = {
     ".claude-plugin/plugin.json",
     ".gitattributes",
     ".gitignore",
+    "CITATION.cff",
     "LICENSE",
+    "NOTICE",
     "README.md",
     "SECURITY.md",
     "catalog.json",
@@ -355,8 +357,8 @@ def check_r1(skill, root, text):
     name = values.get("name")
     if name != skill.name or not valid_slug(name):
         findings.append(finding("R1", path, root, "name must match the valid folder slug"))
-    if values.get("license") != "MIT":
-        findings.append(finding("R1", path, root, "license must be MIT"))
+    if values.get("license") != "Apache-2.0":
+        findings.append(finding("R1", path, root, "license must be Apache-2.0"))
     if not VERSION_RE.fullmatch(values.get("metadata.version", "")):
         findings.append(finding("R1", path, root, "version is invalid"))
     if real_date(values.get("metadata.added")) is None:

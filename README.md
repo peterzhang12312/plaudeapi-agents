@@ -2,7 +2,7 @@
 
 Free open-source instruction folders (`SKILL.md` files) that you load into your own AI agent for legal and intellectual property research. New skills are added in weekly batches.
 
-Published by Peter Zhang personally. Free and open source under the MIT licence. Not a service of any law firm.
+Published by Peter Zhang personally. Free and open source under the Apache License 2.0. Not a service of any law firm.
 
 ## Skills
 
@@ -49,4 +49,10 @@ Open an issue on this repository. For a security problem see `SECURITY.md`.
 
 ## Licence
 
-MIT. See `LICENSE`.
+Apache License 2.0. See `LICENSE` and `NOTICE`.
+
+## Attribution
+
+This is a personal open-source project by Peter Zhang, founder of PlaudeAPI. If you redistribute this work or a derivative of it, keep the `LICENSE` and `NOTICE` files with your distribution.
+
+Suggested credit: `Based on plaudeapi-agents by Peter Zhang (PlaudeAPI)`

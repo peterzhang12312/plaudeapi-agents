@@ -6,6 +6,6 @@
   "author": { "name": "Peter Zhang", "url": "https://plaudeapi.com/" },
   "homepage": "https://plaudeapi.com/agents/",
   "repository": "https://github.com/peterzhang12312/plaudeapi-agents",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": ["skills", "agents", "legal", "law"]
 }

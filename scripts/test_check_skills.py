@@ -101,7 +101,7 @@ class SkillCheckerTests(unittest.TestCase):
             "---",
             f"name: {slug}",
             f"description: {description}",
-            "license: MIT",
+            "license: Apache-2.0",
         ]
         if allowed_tools is not None:
             lines.append(f"allowed-tools: {allowed_tools}")
@@ -228,7 +228,9 @@ class SkillCheckerTests(unittest.TestCase):
             self._write("catalog.json", json.dumps(catalog, indent=2) + "\n")
 
     def _build_repository(self):
-        self._write("LICENSE", "MIT License\n")
+        self._write("LICENSE", "Apache License\n")
+        self._write("NOTICE", "Copyright 2026 Peter Zhang\n")
+        self._write("CITATION.cff", "cff-version: 1.2.0\n")
         self._write("README.md", "# plaudeapi-agents\n")
         self._write("SECURITY.md", "## Reporting\n")
         self._write("templates/SKILL.template.md", "Template.\n")
@@ -250,7 +252,7 @@ class SkillCheckerTests(unittest.TestCase):
             "repository": (
                 "https://github.com/peterzhang12312/plaudeapi-agents"
             ),
-            "license": "MIT",
+            "license": "Apache-2.0",
             "keywords": ["skills", "agents", "legal", "law"],
         }
         marketplace = {
@@ -263,7 +265,7 @@ class SkillCheckerTests(unittest.TestCase):
                     "source": "./",
                     "description": "Free, open-source legal agent skills.",
                     "version": "0.0.0",
-                    "license": "MIT",
+                    "license": "Apache-2.0",
                     "homepage": "https://plaudeapi.com/agents/",
                     "keywords": ["skills", "agents", "legal", "law"],
                 }
@@ -329,7 +331,7 @@ class SkillCheckerTests(unittest.TestCase):
         self._assert_pass()
 
     def test_r1_rejects_wrong_license(self):
-        self._replace("skills/basic-none/SKILL.md", "license: MIT", "license: Apache-2.0")
+        self._replace("skills/basic-none/SKILL.md", "license: Apache-2.0", "license: MIT")
         self._assert_rules({"R1"})
 
     def test_r2_rejects_blocked_term(self):
@@ -380,7 +382,7 @@ class SkillCheckerTests(unittest.TestCase):
 
     def test_r8_rejects_invalid_allowed_tools(self):
         self._replace(
-            "skills/basic-none/SKILL.md", "license: MIT", "license: MIT\nallowed-tools: Bash(*)"
+            "skills/basic-none/SKILL.md", "license: Apache-2.0", "license: Apache-2.0\nallowed-tools: Bash(*)"
         )
         self._assert_rules({"R8"})
 
